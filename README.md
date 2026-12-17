@@ -171,13 +171,15 @@ How it works:
   credits it, and `ocid/README.txt` and the manifest list what was changed: split into
   tiles, NB-IoT rows and three unused columns removed, coordinates rounded to 5 decimal
   places.
-- **OpenStreetMap masts, weekly.** The same workflow downloads the communication masts
-  and towers mapped in OpenStreetMap for the US and its territories once a week (on the
-  first run of each week), from the Overpass API, box by box with a pause between
-  queries. It needs no key. They are published as tiles under `osm/` (`osm/manifest.json`
-  lists the boxes covered and the masts per tile), and the app reads masts from there
-  inside those boxes; elsewhere it asks the Overpass API as before. If a weekly download
-  fails, last week's copy is used. Data © OpenStreetMap contributors, ODbL 1.0.
+- **OpenStreetMap masts, weekly.** The same workflow keeps a copy of the communication
+  masts and towers mapped in OpenStreetMap for the US and its territories, in 28 boxes,
+  from the Overpass API. It needs no key. Each run downloads only the boxes more than
+  six days old, one query at a time, waiting for a free query slot as the public servers
+  ask, so each box is refreshed about once a week and most runs make no request at all.
+  A box that fails keeps its previous masts and is tried again on the next run. The masts
+  are published as tiles under `osm/` (`osm/manifest.json` lists the boxes covered and
+  the masts per tile), and the app reads masts from there inside those boxes; elsewhere
+  it asks the Overpass API as before. Data © OpenStreetMap contributors, ODbL 1.0.
 
 To build the tiles yourself:
 

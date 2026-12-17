@@ -1,10 +1,10 @@
 // Tests for the weekly mast scripts (plain JS: they run in Node during the GitHub workflow)
 // and the app's loading of their tiles.
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { downloadMasts, ENDPOINTS, mastQuery, slimElement, US_BOXES } from '../../scripts/download-masts.mjs';
+import { downloadMasts, mastQuery, slimElement, US_BOXES } from '../../scripts/download-masts.mjs';
 import { buildMastTiles, TILE_DEG } from '../../scripts/build-mast-tiles.mjs';
 import { loadStructures, overpassQuery, resetMastCache } from '../../src/providers/osm';
 import { destination } from '../../src/lib/geo';
@@ -30,6 +30,42 @@ const ELEMENTS = [
 ];
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+/** A fake Overpass: `answer(url, box)` for queries; status pages say a slot is free unless `status` says otherwise. */
+function overpass(answer, { status = () => 'Rate limit: 2\n2 slots available now.\n' } = {}) {
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    if (url.endsWith('/status')) {
+      calls.push(`status ${new URL(url).host}`);
+      return new Response(status(url));
+    }
+    expect(init.method).toBe('POST');
+    const box = new URLSearchParams(init.body).get('data').match(/bbox:([^\]]+)/)[1];
+    calls.push(`${new URL(url).host} ${box}`);
+    return answer(url, box);
+  };
+  return { calls, fetchImpl, queries: () => calls.filter((c) => !c.startsWith('status')) };
+}
+
+/** Timers that pass at once, on a fake clock. */
+function fakeTime() {
+  let t = 0;
+  const slept = [];
+  return {
+    slept,
+    sleep: async (ms) => {
+      slept.push(ms);
+      t += ms;
+    },
+    clock: () => t,
+  };
+}
+
+const BOX_A = [39, -106, 40, -104];
+const BOX_B = [40, -106, 41, -104];
+const BOX_C = [41, -106, 42, -104];
+const RUN = new Date('2026-12-14T04:00:00Z');
+const readOut = (dir) => JSON.parse(readFileSync(join(dir, 'masts.json'), 'utf8'));
 
 describe('download-masts', () => {
   it('asks for the same features as the app', () => {
@@ -57,44 +93,108 @@ describe('download-masts', () => {
     expect(slimElement(ELEMENTS[2])).toBeNull();
   });
 
-  it('downloads every box, one at a time, waiting out busy servers', async () => {
+  it('downloads every box, one query at a time with a pause between', async () => {
     const dir = tempDir();
-    const calls = [];
-    let busy = 1;
-    const fetchImpl = async (url, init) => {
-      calls.push(url);
-      expect(init.method).toBe('POST');
-      if (busy-- > 0) return new Response('', { status: 429 });
-      const box = new URLSearchParams(init.body).get('data').match(/bbox:([^\]]+)/)[1];
-      // The same mast comes back for both boxes: it is kept once.
-      return json({ elements: box.startsWith('39') ? ELEMENTS : [ELEMENTS[0]] });
-    };
-    const boxes = [
-      [39, -106, 40, -104],
-      [40, -106, 41, -104],
-    ];
-    const r = await downloadMasts({ dir, boxes, fetchImpl, pauseMs: 0, retryDelayMs: 0, now: new Date('2026-12-14T04:00:00Z') });
-    expect(r.count).toBe(2);
-    expect(calls).toEqual([ENDPOINTS[0], ENDPOINTS[0], ENDPOINTS[0]]);
-    const out = JSON.parse(readFileSync(join(dir, 'masts.json'), 'utf8'));
-    expect(out).toMatchObject({ downloaded: '2026-12-14T04:00:00.000Z', boxes });
-    expect(out.elements.map((e) => e.id)).toEqual([1, 2]);
+    writeFileSync(join(dir, 'masts.json'), '{"downloaded":"2026-12-01","elements":[]}'); // an older format: started afresh
+    const time = fakeTime();
+    const o = overpass((url, box) => json({ elements: box.startsWith('39') ? ELEMENTS : [ELEMENTS[0]] }));
+    const onChange = vi.fn();
+    const r = await downloadMasts({ dir, boxes: [BOX_A, BOX_B], fetchImpl: o.fetchImpl, now: RUN, onChange, ...time });
+    expect(r).toMatchObject({ changed: true, downloaded: 2, failed: 0, waiting: 0, upToDate: 0, covered: 2, masts: 2 });
+    expect(o.queries()).toEqual([`overpass-api.de ${BOX_A}`, `overpass-api.de ${BOX_B}`]);
+    expect(time.slept).toEqual([5000]);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    const out = readOut(dir);
+    expect(out.format).toBe(2);
+    expect(out.boxes.map((b) => [b.box, b.downloaded, b.elements.map((e) => e.id)])).toEqual([
+      [BOX_A, RUN.toISOString(), [1, 2]],
+      [BOX_B, RUN.toISOString(), [1]],
+    ]);
   });
 
-  it('moves to the next server after an error, and keeps the old file when all fail', async () => {
+  it('waits for a free query slot, and tries the other server, then both again, when busy', async () => {
     const dir = tempDir();
-    writeFileSync(join(dir, 'masts.json'), '{"old":true}');
-    const calls = [];
-    // A timed-out query still answers 200, with a remark.
-    const fetchImpl = async (url) => {
-      calls.push(url);
-      if (url === ENDPOINTS[0]) return json({ elements: [], remark: 'runtime error: Query timed out in "query" at line 3 after 301 seconds.' });
-      throw new TypeError('fetch failed');
-    };
-    await expect(downloadMasts({ dir, boxes: [[39, -106, 40, -104]], fetchImpl, pauseMs: 0, retryDelayMs: 0 })).rejects.toThrow(/fetch failed/);
-    expect(calls).toEqual(ENDPOINTS);
-    expect(readFileSync(join(dir, 'masts.json'), 'utf8')).toBe('{"old":true}');
+    const time = fakeTime();
+    let busy = 2;
+    const status = (url) =>
+      url.includes('overpass-api.de')
+        ? 'Rate limit: 2\nSlot available after: 2026-12-14T04:00:20Z, in 20 seconds.\nSlot available after: 2026-12-14T04:00:45Z, in 45 seconds.\n'
+        : '<html>Not a status page</html>';
+    const o = overpass(() => (busy-- > 0 ? new Response('<html>Too many requests</html>', { status: 429 }) : json({ elements: ELEMENTS })), { status });
+    const logs = [];
+    const r = await downloadMasts({ dir, boxes: [BOX_A], fetchImpl: o.fetchImpl, now: RUN, log: (s) => logs.push(s), ...time });
+    expect(r).toMatchObject({ downloaded: 1, failed: 0, masts: 2 });
+    expect(o.queries()).toEqual([`overpass-api.de ${BOX_A}`, `overpass.private.coffee ${BOX_A}`, `overpass-api.de ${BOX_A}`]);
+    // The slot on overpass-api.de, then the pause before trying both servers again.
+    expect(time.slept).toEqual([20_000, 30_000, 20_000]);
+    expect(logs).toContain('  overpass-api.de: busy: too many requests (HTTP 429)');
+    expect(logs).toContain('  waiting 20 s for a free query slot on overpass-api.de');
+  });
+
+  it('a box that fails keeps its previous masts and says why, and the run goes on', async () => {
+    const dir = tempDir();
+    // BOX_A was downloaded eight days ago, BOX_B never.
+    const old = { box: BOX_A, downloaded: '2026-12-06T04:00:00.000Z', elements: [slimElement(ELEMENTS[1])] };
+    writeFileSync(join(dir, 'masts.json'), JSON.stringify({ format: 2, boxes: [old] }));
+    const o = overpass((url, box) => {
+      if (box.startsWith('40')) return json({ elements: [ELEMENTS[0]] });
+      // A query that runs out of time still answers 200, with a remark.
+      if (url.includes('overpass-api.de')) return json({ elements: [], remark: 'runtime error: Query timed out in "query" at line 3 after 181 seconds.' });
+      return new Response('<html><body>Checking your\n browser</body></html>', { headers: { 'Content-Type': 'text/html' } });
+    });
+    const logs = [];
+    const r = await downloadMasts({ dir, boxes: [BOX_A, BOX_B], fetchImpl: o.fetchImpl, now: RUN, log: (s) => logs.push(s), ...fakeTime() });
+    expect(r).toMatchObject({ changed: true, downloaded: 1, failed: 1, waiting: 0, covered: 2, masts: 2 });
+    // The box never downloaded goes first; the failing one is asked of both servers, three times.
+    expect(o.queries()[0]).toBe(`overpass-api.de ${BOX_B}`);
+    expect(o.queries().filter((q) => q.endsWith(String(BOX_A)))).toHaveLength(6);
+    expect(r.errors).toEqual(['[39, -106, 40, -104] overpass.private.coffee: the answer was not JSON (text/html): Checking your browser']);
+    expect(logs).toContain('  overpass-api.de: runtime error: Query timed out in "query" at line 3 after 181 seconds.');
+    expect(logs).toContain('Box 2 of 2 [39, -106, 40, -104]: failed; it keeps its previous masts');
+    expect(readOut(dir).boxes).toEqual([old, { box: BOX_B, downloaded: RUN.toISOString(), elements: [slimElement(ELEMENTS[0])] }]);
     expect(existsSync(join(dir, '.masts.json.part'))).toBe(false);
+  });
+
+  it('stops after two boxes in a row fail, leaving the rest for the next run', async () => {
+    const dir = tempDir();
+    const o = overpass(() => {
+      throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } });
+    });
+    const logs = [];
+    const onChange = vi.fn();
+    const r = await downloadMasts({ dir, boxes: [BOX_A, BOX_B, BOX_C], fetchImpl: o.fetchImpl, now: RUN, log: (s) => logs.push(s), onChange, ...fakeTime() });
+    expect(r).toMatchObject({ changed: false, downloaded: 0, failed: 2, waiting: 1, covered: 0, masts: 0 });
+    expect(o.queries()).toHaveLength(12); // 2 boxes × 2 servers × 3 tries
+    expect(r.errors[0]).toContain('unreachable (ECONNRESET)');
+    expect(logs.at(-1)).toBe('Stopping after 2 boxes in a row failed; 1 box left for the next run.');
+    expect(onChange).not.toHaveBeenCalled();
+    expect(existsSync(join(dir, 'masts.json'))).toBe(false);
+  });
+
+  it('leaves boxes under six days old alone, and drops boxes no longer in the list', async () => {
+    const dir = tempDir();
+    const fresh = { box: BOX_A, downloaded: '2026-12-09T04:00:00.000Z', elements: [] };
+    const gone = { box: [1, 2, 3, 4], downloaded: '2026-12-01T04:00:00.000Z', elements: [] };
+    writeFileSync(join(dir, 'masts.json'), JSON.stringify({ format: 2, boxes: [fresh, gone] }));
+    const o = overpass(() => json({ elements: [] }));
+    const r = await downloadMasts({ dir, boxes: [BOX_A], fetchImpl: o.fetchImpl, now: RUN, ...fakeTime() });
+    expect(o.calls).toEqual([]);
+    expect(r).toMatchObject({ changed: true, downloaded: 0, upToDate: 1, covered: 1 });
+    expect(readOut(dir).boxes).toEqual([fresh]);
+
+    // Nothing left to do: nothing changes.
+    const again = await downloadMasts({ dir, boxes: [BOX_A], fetchImpl: o.fetchImpl, now: RUN, ...fakeTime() });
+    expect(again).toMatchObject({ changed: false, downloaded: 0, upToDate: 1 });
+  });
+
+  it('starts no box once its time is up', async () => {
+    const dir = tempDir();
+    const o = overpass(() => json({ elements: [ELEMENTS[0]] }));
+    const logs = [];
+    const r = await downloadMasts({ dir, boxes: [BOX_A, BOX_B, BOX_C], fetchImpl: o.fetchImpl, now: RUN, budgetMs: 4000, log: (s) => logs.push(s), ...fakeTime() });
+    expect(r).toMatchObject({ downloaded: 2, waiting: 1, covered: 2 });
+    expect(logs.at(-1)).toBe('Out of time; 1 box left for the next run.');
+    expect(readOut(dir).boxes.map((b) => b.box)).toEqual([BOX_A, BOX_B]);
   });
 });
 
@@ -112,7 +212,15 @@ function siteFetch(dir, calls = []) {
 describe('build-mast-tiles and the app', () => {
   function build() {
     const dir = tempDir();
-    const raw = { downloaded: '2026-12-14T04:00:00.000Z', boxes: [[24, -125, 50, -65]], elements: ELEMENTS.map(slimElement).filter(Boolean) };
+    const masts = ELEMENTS.map(slimElement).filter(Boolean);
+    const raw = {
+      format: 2,
+      boxes: [
+        { box: [24, -125, 50, -65], downloaded: '2026-12-14T04:00:00.000Z', elements: masts },
+        // Downloaded on an earlier run, and sharing a mast with the first box.
+        { box: [50, -125, 51, -65], downloaded: '2026-12-10T04:00:00.000Z', elements: [masts[0]] },
+      ],
+    };
     writeFileSync(join(dir, 'masts.json'), JSON.stringify(raw));
     const out = join(dir, 'osm');
     const m = buildMastTiles({ input: join(dir, 'masts.json'), outDir: out, now: new Date('2026-12-14T05:00:00Z') });
@@ -122,12 +230,30 @@ describe('build-mast-tiles and the app', () => {
   it('cuts the masts into tiles with a manifest', () => {
     const { out, m } = build();
     const key = (p) => `${Math.floor(p.lat / TILE_DEG)}/${Math.floor(p.lon / TILE_DEG)}`;
-    expect(m).toMatchObject({ format: 1, version: '20261214T050000Z', masts: 2, tiles: { [key(near)]: 1, [key(far)]: 1 } });
+    expect(m).toMatchObject({
+      format: 1,
+      // The newest download, so the same masts keep the same tile URLs.
+      version: '20261214T040000Z',
+      downloaded: '2026-12-10T04:00:00.000Z',
+      updated: '2026-12-14T04:00:00.000Z',
+      boxes: [
+        [24, -125, 50, -65],
+        [50, -125, 51, -65],
+      ],
+      masts: 2,
+      tiles: { [key(near)]: 1, [key(far)]: 1 },
+    });
     expect(JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8'))).toEqual(m);
     expect(readFileSync(join(out, 'README.txt'), 'utf8')).toContain('OpenStreetMap contributors');
     const [row, col] = key(near).split('/');
     const tile = JSON.parse(readFileSync(join(out, 't', row, `${col}.json`), 'utf8'));
     expect(tile.elements[0]).toMatchObject({ type: 'node', id: 1 });
+  });
+
+  it('refuses a download with no boxes', () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'masts.json'), JSON.stringify({ format: 2, boxes: [] }));
+    expect(() => buildMastTiles({ input: join(dir, 'masts.json'), outDir: join(dir, 'osm') })).toThrow(/no downloaded boxes/);
   });
 
   it('the app reads masts from the tiles where they cover it, with no Overpass request', async () => {

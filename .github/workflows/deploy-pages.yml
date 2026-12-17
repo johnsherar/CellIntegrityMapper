@@ -10,9 +10,10 @@
 # again (OpenCelliD allows each file to be downloaded twice a day). Without the secret,
 # the site is published without daily files and the app falls back to its other sources.
 #
-# Masts: once a week the build also downloads the communication masts mapped in
-# OpenStreetMap for the US from the Overpass API (scripts/download-masts.mjs) and
-# publishes them as tiles under osm/, so the app needs no Overpass request there.
+# Masts: the build also keeps a copy of the communication masts mapped in OpenStreetMap
+# for the US, refreshing each box of it about once a week from the Overpass API
+# (scripts/download-masts.mjs), and publishes them as tiles under osm/, so the app needs
+# no Overpass request there.
 name: Deploy to GitHub Pages
 
 on:
@@ -95,32 +96,32 @@ jobs:
             echo "::warning::No OpenCelliD files to build tiles from; the site is published without daily files."
           fi
 
-      # OpenStreetMap masts change slowly: downloaded once a week and kept in the cache.
-      - name: Work out the week
-        id: week
-        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
-
-      - name: Restore this week's OpenStreetMap masts
+      # OpenStreetMap masts change slowly: each box of the US is downloaded about once a
+      # week, and the downloads are kept in the cache between runs. A run refreshes only
+      # the boxes more than six days old, so most runs make no Overpass request at all,
+      # and a box that fails keeps its previous masts until a later run gets it.
+      - name: Restore the OpenStreetMap masts
         id: restore_masts
         uses: actions/cache/restore@v5
         with:
           path: osm-raw
-          key: osm-masts-${{ steps.week.outputs.week }}
-          # Last week's copy stands in if this week's download fails.
-          restore-keys: osm-masts-
+          # Never an exact match: restore-keys picks the newest saved copy.
+          key: osm-boxes-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: osm-boxes-
 
-      - name: Download the OpenStreetMap masts
+      - name: Refresh the OpenStreetMap masts
         id: masts
-        if: steps.restore_masts.outputs.cache-hit != 'true'
         continue-on-error: true
+        # The script stops starting boxes after 20 minutes; this is the backstop.
+        timeout-minutes: 35
         run: node scripts/download-masts.mjs osm-raw
 
-      - name: Keep the masts for the rest of the week
-        if: steps.masts.outputs.downloaded == 'true'
+      - name: Keep the masts for later builds
+        if: steps.masts.outputs.changed == 'true'
         uses: actions/cache/save@v5
         with:
           path: osm-raw
-          key: osm-masts-${{ steps.week.outputs.week }}
+          key: osm-boxes-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Build the mast tiles
         run: |
