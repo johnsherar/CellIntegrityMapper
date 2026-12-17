@@ -58,7 +58,7 @@ jobs:
 
       - name: Restore the last downloaded OpenCelliD files
         id: restore
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: ocid-raw
           # Never an exact match: restore-keys picks the newest saved copy.
@@ -76,7 +76,7 @@ jobs:
 
       - name: Keep the downloaded files for later builds
         if: steps.download.outputs.downloaded == 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: ocid-raw
           key: ocid-raw-${{ github.run_id }}-${{ github.run_attempt }}
