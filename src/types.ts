@@ -149,7 +149,11 @@ export interface Settings {
   alignToleranceDeg: number;
   /** Order of the tower list. */
   towerSort: TowerSort;
+  /** When saved offline areas fetch newer daily and mast files. */
+  offlineUpdates: OfflineUpdates;
 }
+
+export type OfflineUpdates = 'daily' | 'weekly' | 'manual';
 
 export type TowerSort = 'signal' | 'distance';
 

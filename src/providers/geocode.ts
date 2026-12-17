@@ -7,6 +7,8 @@ import type { LatLon } from '../types';
 export interface Place extends LatLon {
   label: string;
   type?: string;
+  /** From the app's built-in list of US places (providers/places.ts), not the address search. */
+  local?: boolean;
 }
 
 const NOMINATIM = 'https://nominatim.openstreetmap.org';

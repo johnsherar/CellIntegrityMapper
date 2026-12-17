@@ -14,6 +14,9 @@ export default defineConfig({
   use: {
     baseURL: `http://localhost:${PORT}/`,
     trace: 'off',
+    // The built app registers a service worker, and requests it answers never reach
+    // page.route(). Tests that need it turn it back on (tests/e2e/offline.spec.ts).
+    serviceWorkers: 'block',
   },
   projects: [
     { name: 'desktop', use: { viewport: { width: 1400, height: 900 } }, grepInvert: /@mobile/ },

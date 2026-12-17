@@ -77,6 +77,12 @@ export interface DailySourceOptions {
 const baseUrl = (o: DailySourceOptions) => o.base ?? new URL('ocid/', document.baseURI).href;
 const doFetch = (o: DailySourceOptions): typeof fetch => o.fetchImpl ?? ((...a) => fetch(...a));
 
+/** URL of the daily files' manifest. */
+export const dailyManifestUrl = (opts: DailySourceOptions = {}) => `${baseUrl(opts)}manifest.json`;
+/** URL of one tile of the daily files, in the manifest's build. */
+export const dailyTileUrl = (m: DailyManifest, t: { row: number; col: number }, opts: DailySourceOptions = {}) =>
+  `${baseUrl(opts)}t/${t.row}/${t.col}.csv.gz?v=${encodeURIComponent(m.version)}`;
+
 // ---- manifest ---------------------------------------------------------------------------
 
 let manifestCache: { base: string; at: number; promise: Promise<DailyManifest> } | null = null;
@@ -88,7 +94,7 @@ export function fetchDailyManifest(opts: DailySourceOptions & { force?: boolean 
   const promise = (async () => {
     let res: Response;
     try {
-      res = await doFetch(opts)(`${base}manifest.json`, { cache: 'no-cache' });
+      res = await doFetch(opts)(dailyManifestUrl(opts), { cache: 'no-cache' });
     } catch {
       throw new DailyDataError('Could not reach the daily files. Check your connection.', 'network');
     }
@@ -239,7 +245,7 @@ async function fetchTile(m: DailyManifest, t: DailyTile, opts: DailySourceOption
   }
   let res: Response;
   try {
-    res = await doFetch(opts)(`${base}t/${t.row}/${t.col}.csv.gz?v=${encodeURIComponent(m.version)}`, { signal });
+    res = await doFetch(opts)(dailyTileUrl(m, t, opts), { signal });
   } catch (e) {
     if ((e as Error).name === 'AbortError') throw e;
     throw new DailyDataError('Could not download the daily files. Check your connection.', 'network');

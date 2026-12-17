@@ -36,6 +36,8 @@ import { TowerPanel } from './components/TowerPanel';
 import { Legend } from './components/Legend';
 import { Compass } from './components/Compass';
 import { BestBar } from './components/BestBar';
+import { OfflinePanel } from './components/OfflinePanel';
+import { useOfflineAutoUpdate, useSavedAreas } from './hooks/useOffline';
 
 function geoErrorText(err: GeolocationPositionError): string {
   if (err.code === err.PERMISSION_DENIED) return 'Location permission was denied. Allow it in your browser, or search for an address.';
@@ -241,6 +243,9 @@ export function App() {
     [load],
   );
 
+  const savedAreas = useSavedAreas();
+  const offlineUpdating = useOfflineAutoUpdate(settings.offlineUpdates);
+
   const locate = useCallback(() => {
     if (!navigator.geolocation) {
       setError('This browser cannot share its location. Search for an address instead.');
@@ -437,6 +442,21 @@ export function App() {
               onReload={() => load(mapApi.current?.getCenter() ?? observer)}
             />
           </Section>
+          <Section
+            title="Offline"
+            defaultOpen={false}
+            badge={offlineUpdating ? <span class="spinner" /> : savedAreas.length ? <span class="badge">{savedAreas.length}</span> : undefined}
+          >
+            <OfflinePanel
+              observer={observer}
+              source={settings.source}
+              policy={settings.offlineUpdates}
+              updating={offlineUpdating}
+              onPolicy={(offlineUpdates) => patchSettings({ offlineUpdates })}
+              onShow={(a) => moveObserver({ lat: a.center.lat, lon: a.center.lon, kind: 'search', label: a.label })}
+              onUseDaily={() => patchSettings({ source: 'daily' })}
+            />
+          </Section>
           <Section title="Filters" badge={activeFilters ? <span class="badge">{activeFilters}</span> : undefined}>
             <FilterPanel
               filters={filters}
@@ -477,7 +497,11 @@ export function App() {
               <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener noreferrer">
                 other sources
               </a>
-              ) · WMM2025 declination.
+              ) · WMM2025 declination ·{' '}
+              <a href="https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.html" target="_blank" rel="noopener noreferrer">
+                US Census Bureau
+              </a>{' '}
+              places and ZIP codes.
             </p>
             <p>Coverage and signal figures are modeled estimates, not measurements.</p>
           </footer>

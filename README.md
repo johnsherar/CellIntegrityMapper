@@ -11,10 +11,15 @@ downloads OpenCelliD's country files and publishes them with the site, so the ap
 show real towers with no API key and no request limits. Every other data service it
 calls allows cross-origin requests from the browser.
 
+It also works with no signal. After the first visit the app opens offline, and **Save
+this area** keeps the towers, masts and terrain around a place on the device; saved
+areas update themselves whenever there is a connection. See [Offline use](#offline-use).
+
 ## Features
 
-- **Location**: your GPS position, an address search (OpenStreetMap Nominatim), or typed
-  coordinates in nearly any format: `39.7392, -104.9903`, `39°44'21"N 104°59'25"W`,
+- **Location**: your GPS position, an address search (OpenStreetMap Nominatim; ZIP codes
+  and "City, ST" are found offline too, in a list of US places built into the app), or
+  typed coordinates in nearly any format: `39.7392, -104.9903`, `39°44'21"N 104°59'25"W`,
   `N 39 44.35 W 104 59.42`, `geo:` URIs or a pasted Google Maps link. You can also
   right-click (long-press) the map, or use **Pick on map**. The map position is kept in
   the URL (`#zoom/lat/lon`), so a view can be shared as a link.
@@ -91,6 +96,9 @@ calls allows cross-origin requests from the browser.
   - To aim at something other than a tower, right-click or long-press the map (**Aim
     antenna at this point**), or use **Aim antenna here** on a mapped OpenStreetMap mast.
   - Without a compass sensor (on a desktop, for example) a heading slider stands in for it.
+- **Offline use**: install the app and save the areas you need, and towers, coverage, the
+  terrain-aware ranking, place search and the compass work with no signal. Details:
+  [Offline use](#offline-use).
 
 ## How the estimates work, and their limits
 
@@ -203,6 +211,42 @@ And the masts:
 node scripts/download-masts.mjs osm-raw && node scripts/build-mast-tiles.mjs osm-raw/masts.json dist/osm
 ```
 
+## Offline use
+
+The app is meant for places where the signal is poor, so it works without one.
+
+- **Opens with no signal.** After the first visit, a service worker keeps the app's own
+  files on the device (about 2 MB, the place list included), so it opens and runs
+  offline. Pages still come from the network when it answers within 4 seconds, so a new
+  version arrives on the next visit with a connection.
+- **Install it** for an app icon and its own window: **Install app** in the **Offline**
+  panel, or **Install app** / **Add to Home screen** in the browser's menu (Chrome, Edge,
+  Samsung Internet). On iPhone and iPad, open the site in Safari and tap **Share → Add to
+  Home Screen**.
+- **Save this area** (in the **Offline** panel) keeps what a search needs within 12, 25,
+  50 or 100 km of the current location: the daily cell tiles, the OpenStreetMap mast
+  tiles and the terrain tiles. The panel estimates the size before you save. With
+  **Daily files** as the data source, towers, coverage, the terrain-aware ranking and the
+  compass then work in that area with no signal. Areas can overlap; files they share are
+  kept once, and deleting an area removes only the files no other area uses.
+- **Updates.** Saved areas update themselves while the app is open and has a connection
+  (but not when the browser asks to save data): **Weekly**, the default, fetches new
+  files once they are a week newer; **Daily** fetches each day's build; **When I ask**
+  waits for **Update**. A file that failed to download is fetched at the next chance, and
+  a file already on the device is not downloaded again.
+- **Place search.** ZIP codes and "City, ST" are looked up in a list built into the app:
+  32,000 US places and 34,000 ZIP codes from the US Census Bureau's 2024 gazetteer files.
+  Without signal, other searches get the closest matches from that list. Coordinates work
+  anywhere.
+- **Storage.** Saved areas are kept in the browser's storage for this site. The app asks
+  the browser to keep them for good, which it usually allows for installed apps;
+  otherwise it may clear them when the device runs low on space. On iPhone and iPad,
+  Safari can delete a website's data after seven days of use without a visit to it;
+  apps added to the Home Screen keep theirs, so add it there before relying on saved
+  areas.
+- **Not offline:** the basemap (streets, topography, imagery), the address search and the
+  OpenCelliD API. Towers outside saved areas need a connection.
+
 ## CSV import
 
 Open the **CSV** source, choose a file, and pick a radius around the map centre (or
@@ -245,6 +289,8 @@ Other scripts:
 | `npm test` | unit tests (Vitest) |
 | `npm run test:e2e` | browser tests (Playwright); builds and serves the app itself |
 | `npm run operators` | regenerate `src/data/operators.json` (MCC/MNC → carrier names) |
+| `npm run places -- <place file> <ZCTA file> public/places` | rebuild the offline place list from the Census gazetteer files (see `scripts/build-places.mjs`) |
+| `npm run icons` | render the app icons in `public/icons/` from `public/favicon.svg` |
 
 ### Deploying
 
@@ -271,6 +317,7 @@ Safari can ask for motion permission.
 | [OpenTopoMap](https://opentopomap.org), [Esri World Imagery](https://www.esri.com), [CARTO](https://carto.com/basemaps) | alternative basemaps | per provider; credited on the map |
 | [WMM2025](https://www.ncei.noaa.gov/products/world-magnetic-model) via `geomagnetism` | magnetic declination | public domain |
 | [`mcc-mnc-list`](https://www.npmjs.com/package/mcc-mnc-list) | carrier names | MIT |
+| [US Census Bureau gazetteer files](https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.html) (2024) | offline place and ZIP code search | public domain |
 
 The app keeps OpenCelliD responses in local storage for 7 days and spaces out Nominatim
 requests, to stay within these services' fair-use limits. If you deploy it for heavy
@@ -281,17 +328,24 @@ use, run your own tile and geocoding servers or use a commercial provider.
 ```
 src/
   app.tsx              app state, data loading, layout
+  service-worker.js    keeps the app and saved areas for offline use (built to dist/sw.js)
   map/                 Leaflet map, tower icons, signal heatmap layer
-  components/          sidebar panels, tower details, legend, compass, path profile
-  hooks/               device-orientation (compass) and terrain-aware ranking hooks
+  components/          sidebar panels, tower details, legend, compass, path profile,
+                       offline panel
+  hooks/               device-orientation (compass), terrain-aware ranking and
+                       saved-area update hooks
   lib/                 geodesy, band tables, cell IDs, propagation model, filters,
                        orientation maths, magnetic declination, link analysis and
-                       terrain diffraction, tower ranking
-  providers/           daily files, demo, OpenCelliD, CSV, OSM, geocoding, elevation
+                       terrain diffraction, tower ranking, saved offline areas, install
+  providers/           daily files, demo, OpenCelliD, CSV, OSM, geocoding, elevation,
+                       offline place search
   state/               settings persistence and URL hash
-scripts/               daily cell and weekly mast downloads and tile builders,
-                       operator-name table
+public/places/         the offline place and ZIP code list
+public/icons/          app icons
+scripts/               daily cell and weekly mast downloads and tile builders, the
+                       service worker, place list and icon builders, operator-name table
 tests/unit/            Vitest unit tests
 tests/e2e/             Playwright browser tests
-tests/fakes/           stand-ins for OpenCelliD and the daily files
+tests/fakes/           stand-ins for OpenCelliD, the daily files, terrain and the
+                       browser's cache storage
 ```

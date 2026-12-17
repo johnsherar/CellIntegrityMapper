@@ -66,6 +66,8 @@ export interface MastManifest {
   format: number;
   version: string;
   downloaded?: string;
+  /** The newest box's download time. */
+  updated?: string;
   tileDeg: number;
   /** Boxes [south, west, north, east] the download covered. */
   boxes: [number, number, number, number][];
@@ -94,15 +96,18 @@ export function resetMastCache(): void {
   tileCache.clear();
 }
 
-/** The weekly masts' manifest, or null when this site has none. */
-export function fetchMastManifest(opts: MastSourceOptions = {}): Promise<MastManifest | null> {
+/** URL of the weekly masts' manifest. */
+export const mastManifestUrl = (opts: MastSourceOptions = {}) => `${baseUrl(opts)}manifest.json`;
+
+/** The weekly masts' manifest, or null when this site has none; kept for half an hour unless `force`. */
+export function fetchMastManifest(opts: MastSourceOptions & { force?: boolean } = {}): Promise<MastManifest | null> {
   const base = baseUrl(opts);
-  if (manifestCache?.base === base && Date.now() - manifestCache.at < MANIFEST_TTL_MS) return manifestCache.promise;
+  if (!opts.force && manifestCache?.base === base && Date.now() - manifestCache.at < MANIFEST_TTL_MS) return manifestCache.promise;
   let unreachable = false;
   const promise = (async () => {
     let res: Response;
     try {
-      res = await doFetch(opts)(`${base}manifest.json`, { cache: 'no-cache' });
+      res = await doFetch(opts)(mastManifestUrl(opts), { cache: 'no-cache' });
     } catch {
       unreachable = true;
       return null;
