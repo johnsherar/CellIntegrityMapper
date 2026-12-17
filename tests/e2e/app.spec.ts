@@ -436,6 +436,28 @@ test.describe('desktop', () => {
     await expect.poll(saved).toBe('test-key');
   });
 
+  test('masts: in the US they come from the weekly files, not the Overpass API', async ({ page }) => {
+    const overpass: string[] = [];
+    await page.route(/overpass/, (route) => {
+      overpass.push(route.request().url());
+      return route.abort();
+    });
+    const near = destination(OBS, 90, 1500);
+    const key = `${Math.floor(near.lat / 0.25)}/${Math.floor(near.lon / 0.25)}`;
+    const manifest = { format: 1, version: 'w51', tileDeg: 0.25, boxes: [[24, -125, 50, -65]], masts: 1, tiles: { [key]: 1 } };
+    const tile = { elements: [{ type: 'node', id: 7, lat: near.lat, lon: near.lon, tags: { man_made: 'mast', operator: 'Acme Towers' } }] };
+    await page.route(/\/osm\//, (route) => {
+      const path = new URL(route.request().url()).pathname.replace(/^.*\/osm\//, '');
+      if (path === 'manifest.json') return route.fulfill({ json: manifest });
+      if (path === `t/${key}.json`) return route.fulfill({ json: tile });
+      return route.fulfill({ status: 404, body: 'Not found' });
+    });
+    await page.goto(`/#14/${OBS.lat}/${OBS.lon}`);
+    await page.getByRole('checkbox', { name: /Show masts mapped in OpenStreetMap/ }).check();
+    await expect(page.locator('.leaflet-marker-pane .st-icon')).toHaveCount(1);
+    expect(overpass).toEqual([]);
+  });
+
   test.describe('daily files', () => {
     // The panel shows dates in the browser's locale and time zone.
     test.use({ locale: 'en-US', timezoneId: 'America/Denver' });

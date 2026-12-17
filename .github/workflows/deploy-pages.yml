@@ -9,6 +9,10 @@
 # are kept in the Actions cache, so pushes in between reuse them instead of downloading
 # again (OpenCelliD allows each file to be downloaded twice a day). Without the secret,
 # the site is published without daily files and the app falls back to its other sources.
+#
+# Masts: once a week the build also downloads the communication masts mapped in
+# OpenStreetMap for the US from the Overpass API (scripts/download-masts.mjs) and
+# publishes them as tiles under osm/, so the app needs no Overpass request there.
 name: Deploy to GitHub Pages
 
 on:
@@ -89,6 +93,41 @@ jobs:
             echo "::notice::No OPENCELLID_KEY secret, so the site is published without daily OpenCelliD files."
           else
             echo "::warning::No OpenCelliD files to build tiles from; the site is published without daily files."
+          fi
+
+      # OpenStreetMap masts change slowly: downloaded once a week and kept in the cache.
+      - name: Work out the week
+        id: week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore this week's OpenStreetMap masts
+        id: restore_masts
+        uses: actions/cache/restore@v5
+        with:
+          path: osm-raw
+          key: osm-masts-${{ steps.week.outputs.week }}
+          # Last week's copy stands in if this week's download fails.
+          restore-keys: osm-masts-
+
+      - name: Download the OpenStreetMap masts
+        id: masts
+        if: steps.restore_masts.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: node scripts/download-masts.mjs osm-raw
+
+      - name: Keep the masts for the rest of the week
+        if: steps.masts.outputs.downloaded == 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: osm-raw
+          key: osm-masts-${{ steps.week.outputs.week }}
+
+      - name: Build the mast tiles
+        run: |
+          if [ -f osm-raw/masts.json ]; then
+            node scripts/build-mast-tiles.mjs osm-raw/masts.json dist/osm
+          else
+            echo "::warning::No OpenStreetMap masts downloaded yet, so the app asks the Overpass API for them."
           fi
 
       - uses: actions/upload-pages-artifact@v4

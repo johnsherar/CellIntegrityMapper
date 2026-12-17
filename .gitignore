@@ -7,3 +7,4 @@ playwright-report/
 .DS_Store
 .vite/
 ocid-raw/
+osm-raw/

@@ -42,7 +42,8 @@ calls allows cross-origin requests from the browser.
   - **CSV import**: OpenCelliD bulk downloads (`cell_towers.csv`, per-MCC files, `.gz`
     included), or your own surveyed table (see [CSV import](#csv-import)).
   - **OSM masts** (optional overlay): mapped communication towers and masts from
-    OpenStreetMap, which help you correct estimated tower positions.
+    OpenStreetMap, which help you correct estimated tower positions. In the US they come
+    from a weekly copy published with the site; elsewhere from the Overpass API.
 - **Filters**: technology (2G / 3G / LTE / 5G), carrier, frequency band grouped by
   frequency class (low band <1 GHz, mid band, upper mid band, mmWave), channel
   bandwidth (5, 10, 20, 100 MHz …) and distance. Each option shows how many of the
@@ -170,6 +171,13 @@ How it works:
   credits it, and `ocid/README.txt` and the manifest list what was changed: split into
   tiles, NB-IoT rows and three unused columns removed, coordinates rounded to 5 decimal
   places.
+- **OpenStreetMap masts, weekly.** The same workflow downloads the communication masts
+  and towers mapped in OpenStreetMap for the US and its territories once a week (on the
+  first run of each week), from the Overpass API, box by box with a pause between
+  queries. It needs no key. They are published as tiles under `osm/` (`osm/manifest.json`
+  lists the boxes covered and the masts per tile), and the app reads masts from there
+  inside those boxes; elsewhere it asks the Overpass API as before. If a weekly download
+  fails, last week's copy is used. Data © OpenStreetMap contributors, ODbL 1.0.
 
 To build the tiles yourself:
 
@@ -183,6 +191,12 @@ npm run build && node scripts/build-ocid-tiles.mjs ocid-raw dist/ocid --label "t
 
 ```bash
 npm run preview
+```
+
+And the masts:
+
+```bash
+node scripts/download-masts.mjs osm-raw && node scripts/build-mast-tiles.mjs osm-raw/masts.json dist/osm
 ```
 
 ## CSV import
@@ -248,7 +262,7 @@ Safari can ask for motion permission.
 | Service | Used for | Terms |
 |---|---|---|
 | [OpenCelliD](https://opencellid.org) | cell locations: daily country files, or the API | CC BY-SA 4.0; free key; the API has a daily request limit, and each file can be downloaded twice a day |
-| [OpenStreetMap](https://www.openstreetmap.org) (tiles, Nominatim, Overpass) | basemap, address search, masts | ODbL; [usage policies](https://operations.osmfoundation.org/policies/) |
+| [OpenStreetMap](https://www.openstreetmap.org) (tiles, Nominatim, Overpass) | basemap, address search, masts (a weekly copy for the US) | ODbL; [usage policies](https://operations.osmfoundation.org/policies/) |
 | [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles) | terrain profiles | open data; credit the sources ([list](https://github.com/tilezen/joerd/blob/master/docs/attribution.md)): in the US, USGS 3DEP |
 | [OpenTopoMap](https://opentopomap.org), [Esri World Imagery](https://www.esri.com), [CARTO](https://carto.com/basemaps) | alternative basemaps | per provider; credited on the map |
 | [WMM2025](https://www.ncei.noaa.gov/products/world-magnetic-model) via `geomagnetism` | magnetic declination | public domain |
@@ -271,7 +285,8 @@ src/
                        terrain diffraction, tower ranking
   providers/           daily files, demo, OpenCelliD, CSV, OSM, geocoding, elevation
   state/               settings persistence and URL hash
-scripts/               daily download and tile builder, operator-name table
+scripts/               daily cell and weekly mast downloads and tile builders,
+                       operator-name table
 tests/unit/            Vitest unit tests
 tests/e2e/             Playwright browser tests
 tests/fakes/           stand-ins for OpenCelliD and the daily files

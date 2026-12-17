@@ -1,9 +1,14 @@
 /**
- * Physical masts and communication towers mapped in OpenStreetMap, via the Overpass API.
- * Crowd-sourced cell positions are estimates; a mapped structure nearby is often the real
- * tower, so the app offers to snap an estimated tower onto it.
+ * Physical masts and communication towers mapped in OpenStreetMap. Crowd-sourced cell
+ * positions are estimates; a mapped structure nearby is often the real tower, so the app
+ * offers to snap an estimated tower onto it.
+ *
+ * Inside the area this site's weekly mast job covers (the US), the masts come from its
+ * own tiles under `osm/` (scripts/download-masts.mjs), with no API request. Elsewhere, or
+ * when the site has no tiles, the app asks the Overpass API.
  */
 import type { LatLon, Structure } from '../types';
+import { distanceM } from '../lib/geo';
 
 const ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
@@ -55,12 +60,107 @@ export function parseOverpass(json: { elements?: OverpassElement[] }): Structure
   return out;
 }
 
-export async function loadStructures(c: LatLon, radiusM: number, signal?: AbortSignal): Promise<Structure[]> {
-  const body = new URLSearchParams({ data: overpassQuery(c, radiusM) });
+// ---- this site's weekly tiles -----------------------------------------------------------
+
+export interface MastManifest {
+  format: number;
+  version: string;
+  downloaded?: string;
+  tileDeg: number;
+  /** Boxes [south, west, north, east] the download covered. */
+  boxes: [number, number, number, number][];
+  masts: number;
+  /** Masts per tile, keyed "row/col" with row = floor(lat / tileDeg), col = floor(lon / tileDeg). */
+  tiles: Record<string, number>;
+}
+
+export interface MastSourceOptions {
+  /** URL of the folder holding manifest.json; defaults to `osm/` beside the page. */
+  base?: string;
+  fetchImpl?: typeof fetch;
+}
+
+const MANIFEST_TTL_MS = 30 * 60 * 1000;
+/** Overpass searches are kept to this radius, to go easy on the public servers. */
+const OVERPASS_MAX_M = 25_000;
+const baseUrl = (o: MastSourceOptions) => o.base ?? new URL('osm/', document.baseURI).href;
+const doFetch = (o: MastSourceOptions): typeof fetch => o.fetchImpl ?? ((...a) => fetch(...a));
+
+let manifestCache: { base: string; at: number; promise: Promise<MastManifest | null> } | null = null;
+const tileCache = new Map<string, Structure[]>();
+
+export function resetMastCache(): void {
+  manifestCache = null;
+  tileCache.clear();
+}
+
+/** The weekly masts' manifest, or null when this site has none. */
+export function fetchMastManifest(opts: MastSourceOptions = {}): Promise<MastManifest | null> {
+  const base = baseUrl(opts);
+  if (manifestCache?.base === base && Date.now() - manifestCache.at < MANIFEST_TTL_MS) return manifestCache.promise;
+  let unreachable = false;
+  const promise = (async () => {
+    let res: Response;
+    try {
+      res = await doFetch(opts)(`${base}manifest.json`, { cache: 'no-cache' });
+    } catch {
+      unreachable = true;
+      return null;
+    }
+    if (!res.ok) return null;
+    try {
+      const m = (await res.json()) as MastManifest;
+      return m?.format === 1 && m.tiles && Array.isArray(m.boxes) && m.tileDeg > 0 && m.version ? m : null;
+    } catch {
+      return null; // a missing file can come back as the site's HTML page
+    }
+  })();
+  manifestCache = { base, at: Date.now(), promise };
+  // Offline: ask again next time rather than settle for Overpass.
+  promise.then(() => unreachable && manifestCache?.promise === promise && (manifestCache = null));
+  return promise;
+}
+
+export const mastsCover = (m: MastManifest, c: LatLon) => m.boxes.some(([s, w, n, e]) => c.lat >= s && c.lat <= n && c.lon >= w && c.lon <= e);
+
+/** Keys of the tiles with masts within `radiusM` of `c`. */
+export function mastTilesAround(m: MastManifest, c: LatLon, radiusM: number): string[] {
+  const d = m.tileDeg;
+  const dLat = radiusM / 111_320;
+  const dLon = radiusM / (111_320 * Math.max(0.01, Math.cos((Math.min(89.9, Math.abs(c.lat) + dLat) * Math.PI) / 180)));
+  const keys: string[] = [];
+  for (let row = Math.floor((c.lat - dLat) / d); row <= Math.floor((c.lat + dLat) / d); row++) {
+    for (let col = Math.floor((c.lon - dLon) / d); col <= Math.floor((c.lon + dLon) / d); col++) {
+      if (m.tiles[`${row}/${col}`]) keys.push(`${row}/${col}`);
+    }
+  }
+  return keys;
+}
+
+export const mastTileUrl = (m: MastManifest, key: string, opts: MastSourceOptions = {}) =>
+  `${baseUrl(opts)}t/${key}.json?v=${encodeURIComponent(m.version)}`;
+
+async function loadMastTile(m: MastManifest, key: string, opts: MastSourceOptions, signal?: AbortSignal): Promise<Structure[]> {
+  const url = mastTileUrl(m, key, opts);
+  const hit = tileCache.get(url);
+  if (hit) return hit;
+  const res = await doFetch(opts)(url, { signal });
+  if (res.status === 404) return [];
+  if (!res.ok) throw new Error(`Could not load the OpenStreetMap masts (HTTP ${res.status}).`);
+  const masts = parseOverpass(await res.json());
+  if (tileCache.size > 200) tileCache.clear();
+  tileCache.set(url, masts);
+  return masts;
+}
+
+// ---- loading ----------------------------------------------------------------------------
+
+async function loadFromOverpass(c: LatLon, radiusM: number, signal?: AbortSignal, opts: MastSourceOptions = {}): Promise<Structure[]> {
+  const body = new URLSearchParams({ data: overpassQuery(c, Math.min(radiusM, OVERPASS_MAX_M)) });
   let lastErr: unknown;
   for (const url of ENDPOINTS) {
     try {
-      const res = await fetch(url, { method: 'POST', body, signal });
+      const res = await doFetch(opts)(url, { method: 'POST', body, signal });
       if (!res.ok) throw new Error(`Overpass HTTP ${res.status}`);
       return parseOverpass(await res.json());
     } catch (e) {
@@ -69,4 +169,14 @@ export async function loadStructures(c: LatLon, radiusM: number, signal?: AbortS
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error('Overpass unavailable');
+}
+
+/** Masts within `radiusM` of `c`: from this site's weekly tiles where they cover it, else from Overpass. */
+export async function loadStructures(c: LatLon, radiusM: number, signal?: AbortSignal, opts: MastSourceOptions = {}): Promise<Structure[]> {
+  const m = await fetchMastManifest(opts);
+  if (m && mastsCover(m, c)) {
+    const lists = await Promise.all(mastTilesAround(m, c, radiusM).map((k) => loadMastTile(m, k, opts, signal)));
+    return lists.flat().filter((s) => distanceM(c, s) <= radiusM);
+  }
+  return loadFromOverpass(c, radiusM, signal, opts);
 }

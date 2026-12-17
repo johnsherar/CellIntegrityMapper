@@ -146,6 +146,8 @@ export function App() {
       setLoadedCenter(center);
       setError(null);
       const radiusM = settings.radiusKm * 1000;
+      /** Radius the towers were searched in: masts are loaded for the same area. */
+      let searchedM = radiusM;
       try {
         if (settings.source === 'demo') {
           const r = loadDemo(center, radiusM);
@@ -185,6 +187,7 @@ export function App() {
             setNearbyCarriers([]);
             setDailySearchedKm(r.radiusM / 1000);
             setDaily({ state: 'ready', manifest: r.manifest });
+            searchedM = r.radiusM;
           } catch (e) {
             if (e instanceof DailyDataError && e.kind === 'missing') setDaily({ state: 'missing' });
             throw e;
@@ -204,10 +207,10 @@ export function App() {
         if (abortRef.current === ac) setLoading(null);
       }
       if (settings.showStructures) {
-        loadStructures(center, Math.max(radiusM, 2000), ac.signal)
+        loadStructures(center, Math.max(searchedM, 2000), ac.signal)
           .then((s) => !ac.signal.aborted && setStructures(s))
           .catch((e) => {
-            if ((e as Error).name !== 'AbortError') setNotes((n) => [...n, 'Could not load masts from OpenStreetMap (Overpass API busy).']);
+            if ((e as Error).name !== 'AbortError') setNotes((n) => [...n, 'Could not load the masts mapped in OpenStreetMap.']);
           });
       } else setStructures([]);
     },
