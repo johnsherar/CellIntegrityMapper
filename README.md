@@ -2,8 +2,9 @@
 
 A web app that maps the cell towers around you, or around any address or coordinate. It
 filters antennas by technology, carrier, frequency band and channel bandwidth, draws each
-antenna's estimated coverage, and includes a compass for pointing a directional antenna
-at a chosen tower.
+antenna's estimated coverage, and picks the tower likely to give the strongest signal
+where you are, taking the terrain in between into account. Its compass shows every nearby
+tower by signal strength and helps you point a directional antenna at the one you choose.
 
 It is a static single-page app with no backend. Every data service it calls allows
 cross-origin requests from the browser.
@@ -39,6 +40,20 @@ cross-origin requests from the browser.
   azimuth, PCI, eNB/gNB and cell ID, modeled signal at your location, and whether the
   antenna faces you. **Correct position** lets you drag a tower to its true spot, or snap
   it to a nearby OpenStreetMap mast. Corrections are saved in your browser.
+- **Strongest tower**: the visible towers are ranked by modeled signal at your
+  location, including the terrain between you and the most promising ones. The winner
+  gets a star and a "Strongest" flag on the map and heads the tower list (or sort the
+  list **Nearest first**). A bar under the map names it, with its band, estimated signal,
+  distance, bearing and line of sight; its **Aim antenna** button opens the aiming
+  compass on that tower. A usable LTE or 5G signal ranks above 3G, and 3G above 2G, even
+  when the older signal is stronger: data is usually what you want, and many 2G and 3G
+  networks are being switched off.
+- **Signal compass**: the **Compass** button opens a dial with one spoke per nearby
+  tower at its bearing. A longer spoke means a stronger modeled signal; spokes are
+  coloured like the map, dashed when terrain is in the way, and the strongest has a
+  star. The dial turns with the phone and says how far to turn toward the strongest
+  tower. Beside it, the same towers are listed strongest first; pick one and **Aim
+  antenna at this tower** switches to the aiming compass.
 - **Antenna aiming compass**
   - Live heading from the phone's compass sensor, corrected from magnetic to true north
     with the World Magnetic Model (WMM2025).
@@ -49,7 +64,7 @@ cross-origin requests from the browser.
   - Shows the true and magnetic bearing, so you can also aim with a hand-held compass.
   - Gives the elevation angle to set the antenna to, with a live tilt gauge.
   - A terrain path profile checks line of sight and Fresnel-zone clearance using the
-    90 m Copernicus elevation model from Open-Meteo.
+    90 m Copernicus surface model from Open-Meteo.
   - Pick a specific antenna (band) on the tower to aim at, or switch target towers.
   - Without a compass sensor (on a desktop, for example) a heading slider stands in for it.
 
@@ -73,7 +88,18 @@ The figures the app shows are estimates. Check them on site before you rely on t
 - **Coverage range and signal.** These come from a log-distance path-loss model (urban,
   suburban or rural exponent) with a 3GPP sector antenna pattern and typical transmit
   power per technology. They are rough figures: buildings, foliage, load and tilt all
-  change real coverage.
+  change real coverage. The sector wedges and the heatmap ignore terrain; the tower
+  ranking, the bar under the map and both compass views include it.
+- **Terrain.** For the most promising towers the app fetches an elevation profile from
+  you to the tower (a sample every 75 m or so, 24 to 100 per path) and works out the
+  loss from diffraction over hills and ridges with the Bullington method of ITU-R
+  P.526 / P.1812, allowing for the earth's curvature (k = 4/3). Terrain can only weaken a signal, so the app checks
+  towers strongest first and stops once no unchecked tower could beat the best checked
+  one: usually 8 towers, never more than 20. The elevation data is a 90 m surface model
+  (Copernicus GLO-90). Hills, ridges and large forests or city blocks show up in it;
+  single buildings and trees do not. The result depends on your antenna height (set it
+  under **Compass settings**); tower heights are rarely known and default to 30 m. If
+  the elevation service cannot be reached, the ranking leaves terrain out and says so.
 - **Compass.** Phone magnetometers are easily thrown off by nearby metal, magnets, cars
   and the antenna itself. Calibrate (figure-eight motion), stand away from metal, then
   confirm against a known landmark or a hand-held compass.
@@ -157,9 +183,10 @@ src/
   app.tsx              app state, data loading, layout
   map/                 Leaflet map, tower icons, signal heatmap layer
   components/          sidebar panels, tower details, legend, compass, path profile
-  hooks/               device-orientation (compass) hook
+  hooks/               device-orientation (compass) and terrain-aware ranking hooks
   lib/                 geodesy, band tables, cell IDs, propagation model, filters,
-                       orientation maths, magnetic declination, link analysis
+                       orientation maths, magnetic declination, link analysis and
+                       terrain diffraction, tower ranking
   providers/           demo, OpenCelliD, CSV, OSM, geocoding, elevation
   state/               settings persistence and URL hash
 tests/unit/            Vitest unit tests

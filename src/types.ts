@@ -137,7 +137,11 @@ export interface Settings {
   rxHeightM: number;
   /** Alignment tolerance for the compass, degrees. */
   alignToleranceDeg: number;
+  /** Order of the tower list. */
+  towerSort: TowerSort;
 }
+
+export type TowerSort = 'signal' | 'distance';
 
 export interface LoadResult {
   towers: Tower[];

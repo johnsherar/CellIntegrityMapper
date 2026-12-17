@@ -28,18 +28,27 @@ export function towerColors(t: Tower, colorBy: ColorBy, slots: Map<string, numbe
 export function towerIcon(
   t: Tower,
   colors: string[],
-  opts: { selected: boolean; moving: boolean },
+  opts: { selected: boolean; moving: boolean; best?: boolean },
 ): L.DivIcon {
   const label = topGeneration(t);
   const carriers = new Set(t.cells.map((c) => c.carrierKey)).size;
-  const cls = ['tw', t.positionEstimated && !t.positionOverridden ? 'est' : '', opts.selected ? 'sel' : '', opts.moving ? 'moving' : '']
+  const cls = [
+    'tw',
+    t.positionEstimated && !t.positionOverridden ? 'est' : '',
+    opts.selected ? 'sel' : '',
+    opts.moving ? 'moving' : '',
+    opts.best ? 'best' : '',
+  ]
     .filter(Boolean)
     .join(' ');
   const bars = colors.map((c) => `<i style="background:${c}"></i>`).join('');
   const multi = carriers > 1 ? `<small>×${carriers}</small>` : '';
+  // The strongest tower carries a text flag as well as a heavier outline, so it never
+  // depends on colour alone.
+  const flag = opts.best ? '<span class="tw-flag"><span aria-hidden="true">★</span> Strongest</span>' : '';
   return L.divIcon({
     className: 'tw-icon',
-    html: `<div class="${cls}"><span class="tw-bars">${bars}</span><b>${label}</b>${multi}</div>`,
+    html: `<div class="${cls}">${flag}<span class="tw-bars">${bars}</span><b>${label}</b>${multi}</div>`,
     iconSize: [0, 0],
     iconAnchor: [0, 0],
   });

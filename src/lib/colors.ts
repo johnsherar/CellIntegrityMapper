@@ -6,7 +6,7 @@
  * Identity is never colour-alone: markers and legends also carry text labels.
  */
 import type { Cell, ColorBy, Generation } from '../types';
-import { freqClass, generationOf, type FreqClass } from './bands';
+import { FREQ_CLASSES, freqClass, GENERATION_LABEL, generationOf, type FreqClass } from './bands';
 
 interface Ramp {
   slots: [string, string, string];
@@ -78,6 +78,20 @@ export function cellColor(
       return carrierColor(c.carrierKey, slots, darkMap);
     case 'band':
       return freqClassColor(freqClass(c.freqMHz), darkMap);
+  }
+}
+
+/** The legend label that goes with `cellColor` for the same cell. */
+export function cellColorLabel(c: Cell, colorBy: ColorBy, slots: Map<string, number>): string {
+  switch (colorBy) {
+    case 'tech':
+      return GENERATION_LABEL[generationOf(c.tech)];
+    case 'carrier':
+      return slots.has(c.carrierKey) ? c.carrier : 'Other carriers';
+    case 'band': {
+      const fc = freqClass(c.freqMHz);
+      return fc ? (FREQ_CLASSES.find((f) => f.id === fc)?.label ?? fc) : 'Unknown band';
+    }
   }
 }
 

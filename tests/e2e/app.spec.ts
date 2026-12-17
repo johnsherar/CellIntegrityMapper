@@ -7,6 +7,53 @@ test.beforeEach(async ({ context }) => {
   await context.route(/^https?:\/\/(?!localhost[:/]|127\.0\.0\.1[:/])/, (route) => route.abort());
 });
 
+// Map centre used by the terrain tests (passed in the URL so the observer is known here).
+const OBS = { lat: 39.7392, lon: -104.9903 };
+type LatLon = { lat: number; lon: number };
+const rad = (d: number) => (d * Math.PI) / 180;
+
+function distM(a: LatLon, b: LatLon) {
+  const h = Math.sin(rad(b.lat - a.lat) / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(rad(b.lon - a.lon) / 2) ** 2;
+  return 2 * 6371008.8 * Math.asin(Math.sqrt(h));
+}
+
+function bearingTo(a: LatLon, b: LatLon) {
+  const y = Math.sin(rad(b.lon - a.lon)) * Math.cos(rad(b.lat));
+  const x = Math.cos(rad(a.lat)) * Math.sin(rad(b.lat)) - Math.sin(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.cos(rad(b.lon - a.lon));
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+/** Answers the Open-Meteo elevation API from `elevationAt`; returns the number of points in each request. */
+async function mockElevation(page: Page, elevationAt: (p: LatLon) => number) {
+  const requests: number[] = [];
+  await page.route(/^https:\/\/api\.open-meteo\.com\/v1\/elevation\?/, (route) => {
+    const url = new URL(route.request().url());
+    const lats = (url.searchParams.get('latitude') ?? '').split(',').map(Number);
+    const lons = (url.searchParams.get('longitude') ?? '').split(',').map(Number);
+    requests.push(lats.length);
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: { 'access-control-allow-origin': '*' },
+      body: JSON.stringify({ elevation: lats.map((lat, i) => elevationAt({ lat, lon: lons[i] })) }),
+    });
+  });
+  return requests;
+}
+
+/** Name, distance and bearing of the tower in the strongest-signal bar. */
+async function strongestInBar(page: Page) {
+  const bar = page.getByRole('region', { name: 'Strongest signal' });
+  await expect(bar).toBeVisible();
+  const title = ((await bar.locator('.bb-title').textContent()) ?? '').replace(/^\s*Strongest signal\s*/, '').trim();
+  const text = (await bar.textContent()) ?? '';
+  const m = text.match(/(\d+(?:\.\d+)? (?:km|m)) · ((\d{3})° [NESW]{1,3})/);
+  expect(m, `bar text: ${text}`).not.toBeNull();
+  const [, distText, bearingText, deg] = m!;
+  const distMeters = distText.endsWith('km') ? parseFloat(distText) * 1000 : parseFloat(distText);
+  return { name: title, distText, bearingText, distM: distMeters, bearing: Number(deg) };
+}
+
 async function towerSummary(page: Page) {
   const text = (await page.locator('.filters .summary').textContent()) ?? '';
   const m = text.match(/Showing\s+(\d+)\s+of\s+(\d+)\s+towers\s+·\s+(\d+)\s+antennas/);
@@ -141,6 +188,137 @@ test.describe('desktop', () => {
     await expect(dialog.locator('.turn')).toContainText('On target', { timeout: 10_000 });
     await context.close();
   });
+  test('highlights the strongest tower in the list, on the map and in the bar', async ({ page }) => {
+    await page.goto('/');
+    const bestRow = page.locator('.tower-row.best');
+    await expect(bestRow).toHaveCount(1);
+    await expect(bestRow).toContainText('Strongest signal');
+    // Strongest first is the default order, so it heads the list.
+    await expect(page.locator('.tower-row').first()).toHaveClass(/\bbest\b/);
+    await expect(page.getByRole('radio', { name: 'Strongest first' })).toHaveAttribute('aria-checked', 'true');
+
+    const flag = page.locator('.leaflet-marker-pane .tw.best');
+    await expect(flag).toHaveCount(1);
+    await expect(flag).toContainText('Strongest');
+
+    // Third-party hosts are blocked here, so terrain is not part of this ranking.
+    await expect(page.locator('.terrain-note')).toContainText('Terrain data unavailable');
+    const best = await strongestInBar(page);
+    const bar = page.getByRole('region', { name: 'Strongest signal' });
+    await expect(bar).toContainText(/≈-\d+ dBm/);
+    await expect(bar).toContainText('terrain not checked');
+    await expect(bestRow.locator('.tr-dist')).toHaveText(best.distText);
+    await expect(bestRow).toContainText(best.bearingText);
+
+    // Nearest first keeps the highlight on the same tower.
+    await page.getByRole('radio', { name: 'Nearest first' }).click();
+    await expect(page.locator('.tower-row.best')).toHaveCount(1);
+    await expect(page.locator('.tower-row.best .tr-dist')).toHaveText(best.distText);
+
+    // The bar shows the tower on the map…
+    await bar.getByRole('button', { name: /Show this tower|Strongest signal/ }).first().click();
+    const panel = page.locator('.tower-panel');
+    await expect(panel).toContainText('Strongest signal at your location');
+    await page.keyboard.press('Escape');
+
+    // …and its shortcut opens the aiming compass on it.
+    await bar.getByRole('button', { name: 'Aim antenna' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Antenna aiming compass' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('heading', { level: 2 })).toHaveText(`Aim at ${best.name}`);
+    await expect(dialog.getByRole('radio', { name: 'Aim at one tower' })).toHaveAttribute('aria-checked', 'true');
+  });
+
+  test('signal compass shows every nearby tower and hands off to aiming', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.locator('.tower-row').first()).toBeVisible();
+    await page.getByRole('button', { name: 'Compass', exact: true }).click();
+
+    const dialog = page.getByRole('dialog', { name: 'Signal compass' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('radio', { name: 'All towers' })).toHaveAttribute('aria-checked', 'true');
+
+    const spokes = dialog.locator('.rose .spoke');
+    expect(await spokes.count()).toBeGreaterThan(3);
+    await expect(dialog.locator('.rose .spoke.best')).toHaveCount(1);
+    const rows = dialog.locator('.rose-list > li');
+    expect(await rows.count()).toBeGreaterThanOrEqual(await spokes.count());
+    // The list is strongest first and opens on the strongest tower.
+    await expect(rows.first().getByRole('img', { name: 'Strongest signal' })).toBeVisible();
+    await expect(dialog.locator('.rose-card')).toContainText('Strongest signal');
+
+    const firstMeta = (await rows.first().locator('.rr-main .muted').textContent()) ?? '';
+    const bm = firstMeta.match(/(\d{3})° [NESW]{1,3}/);
+    expect(bm, firstMeta).not.toBeNull();
+    const bearing = Number(bm![1]);
+
+    const slider = dialog.locator('input[type=range]');
+    await slider.fill(String(bearing));
+    await expect(dialog.locator('.turn')).toContainText('Strongest tower ahead');
+    await slider.fill(String((bearing + 90) % 360));
+    await expect(dialog.locator('.turn')).toContainText(/Strongest: turn left (89|90|91)°/);
+
+    // Picking another tower in the list moves the focus card and the highlighted spoke.
+    const title = dialog.locator('.rose-card-title');
+    const firstTitle = await title.textContent();
+    await rows.nth(1).locator('.rose-row').click();
+    await expect(rows.nth(1).locator('.rose-row')).toHaveAttribute('aria-pressed', 'true');
+    await expect(title).not.toHaveText(firstTitle ?? '');
+    await expect(dialog.locator('.rose .spoke.focus')).toHaveCount(1);
+
+    await dialog.getByRole('button', { name: 'Aim antenna at this tower' }).click();
+    const aim = page.getByRole('dialog', { name: 'Antenna aiming compass' });
+    await expect(aim).toBeVisible();
+    await expect(aim.getByRole('heading', { level: 2 })).toContainText('Aim at');
+    await expect(aim.locator('.turn')).toBeVisible();
+  });
+
+  test('terrain: flat ground gives clear paths and the compass reuses the fetched terrain', async ({ page }) => {
+    const requests = await mockElevation(page, () => 1600);
+    await page.goto(`/#14/${OBS.lat}/${OBS.lon}`);
+    await expect(page.locator('.terrain-note')).toContainText(/Estimates include terrain for the \d+ most promising towers/);
+    const bar = page.getByRole('region', { name: 'Strongest signal' });
+    await expect(bar).toContainText('clear line of sight');
+    expect(requests.length).toBeGreaterThan(0);
+    expect(Math.max(...requests)).toBeLessThanOrEqual(100);
+
+    const fetched = requests.length;
+    await bar.getByRole('button', { name: 'Aim antenna' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Antenna aiming compass' });
+    await expect(dialog.locator('.link-status')).toContainText('Clear line of sight');
+    await expect(dialog.locator('.readout').nth(2)).toContainText('from terrain');
+    // The path to the strongest tower was already fetched for the ranking.
+    expect(requests.length).toBe(fetched);
+  });
+
+  test('terrain: a ridge in front of the strongest tower moves the pick to another tower', async ({ page }) => {
+    // First without terrain (blocked), to learn which tower wins on distance and antennas alone.
+    await page.goto(`/#14/${OBS.lat}/${OBS.lon}`);
+    await expect(page.locator('.terrain-note')).toContainText('Terrain data unavailable');
+    const before = await strongestInBar(page);
+
+    // Flat ground with a 60 m ridge across that one path, a third to two thirds of the way out.
+    await mockElevation(page, (p) => {
+      const d = distM(OBS, p);
+      const off = Math.abs(((bearingTo(OBS, p) - before.bearing + 540) % 360) - 180);
+      return off < 10 && d > before.distM * 0.3 && d < before.distM * 0.65 ? 1660 : 1600;
+    });
+    await page.reload();
+    await expect(page.locator('.terrain-note')).toContainText(/Estimates include terrain/);
+
+    const after = await strongestInBar(page);
+    expect(after.name).not.toBe(before.name);
+    const oldRow = page.locator('.tower-row').filter({ hasText: before.distText }).filter({ hasText: before.bearingText });
+    await expect(oldRow).toHaveCount(1);
+    await expect(oldRow).toContainText('terrain in the way');
+    await expect(oldRow).not.toHaveClass(/\bbest\b/);
+
+    // The aiming compass shows the same blocked path.
+    await oldRow.click();
+    await page.locator('.tower-panel').getByRole('button', { name: 'Aim antenna' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Antenna aiming compass' });
+    await expect(dialog.locator('.link-status')).toContainText('Terrain blocks line of sight');
+  });
 });
 
 test.describe('mobile', () => {
@@ -152,6 +330,36 @@ test.describe('mobile', () => {
     const dialog = page.getByRole('dialog', { name: 'Antenna aiming compass' });
     await expect(dialog).toBeVisible();
     await expect(dialog.locator('.turn')).toBeVisible();
+
+    const overflow = await page.evaluate(() => {
+      const el = document.querySelector('.compass') as HTMLElement;
+      return { scroll: el.scrollWidth, client: el.clientWidth, doc: document.documentElement.scrollWidth, vw: innerWidth };
+    });
+    expect(overflow.scroll).toBeLessThanOrEqual(overflow.client + 1);
+    expect(overflow.doc).toBeLessThanOrEqual(overflow.vw + 1);
+  });
+  test('@mobile strongest-tower bar fits the screen and opens the aiming compass', async ({ page }) => {
+    await page.goto('/');
+    const bar = page.getByRole('region', { name: 'Strongest signal' });
+    await expect(bar).toBeVisible();
+    const box = (await bar.boundingBox())!;
+    const vp = page.viewportSize()!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(vp.width + 1);
+    expect(box.y + box.height).toBeLessThanOrEqual(vp.height + 1);
+    expect(box.height).toBeLessThan(vp.height * 0.3);
+
+    await bar.locator('.bb-aim').click();
+    await expect(page.getByRole('dialog', { name: 'Antenna aiming compass' })).toBeVisible();
+  });
+
+  test('@mobile signal compass fits the screen without horizontal scrolling', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.getByRole('region', { name: 'Strongest signal' })).toBeVisible();
+    await page.getByRole('button', { name: 'Compass', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Signal compass' });
+    await expect(dialog.locator('.rose')).toBeVisible();
+    await expect(dialog.locator('.rose-list > li').first()).toBeAttached();
 
     const overflow = await page.evaluate(() => {
       const el = document.querySelector('.compass') as HTMLElement;

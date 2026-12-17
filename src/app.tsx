@@ -3,7 +3,8 @@ import type { Filters, LatLon, Observer, Settings, Structure, Target, Tower } fr
 import { applyFilters, computeFacets, filtersActive } from './lib/filters';
 import { carrierSlots } from './lib/colors';
 import { distanceM, formatLatLon } from './lib/geo';
-import { bestCell, bestTarget, rankTowers } from './lib/ranking';
+import { rankTowers } from './lib/ranking';
+import { useTerrainRanking } from './hooks/useTerrainRanking';
 import { loadDemo } from './providers/demo';
 import { loadOpenCellId } from './providers/opencellid';
 import { importCsv } from './providers/csv';
@@ -31,7 +32,8 @@ import { DisplayPanel } from './components/DisplayPanel';
 import { TowerList } from './components/TowerList';
 import { TowerPanel } from './components/TowerPanel';
 import { Legend } from './components/Legend';
-import { Compass } from './components/Compass';
+import { Compass, type CompassView } from './components/Compass';
+import { BestBar } from './components/BestBar';
 
 function geoErrorText(err: GeolocationPositionError): string {
   if (err.code === err.PERMISSION_DENIED) return 'Location permission was denied. Allow it in your browser, or search for an address.';
@@ -64,6 +66,7 @@ export function App() {
   const [movingId, setMovingId] = useState<string | null>(null);
   const [target, setTarget] = useState<Target | null>(null);
   const [compassOpen, setCompassOpen] = useState(false);
+  const [compassView, setCompassView] = useState<CompassView>('aim');
   const [pickMode, setPickMode] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [csv, setCsv] = useState<{ name: string; towers: Tower[]; notes: string[] } | null>(null);
@@ -200,11 +203,14 @@ export function App() {
   const facets = useMemo(() => computeFacets(towers), [towers]);
   const slots = useMemo(() => carrierSlots(facets.carriers.map((c) => c.key)), [facets]);
   const visible = useMemo(() => applyFilters(towers, filters, observer), [towers, filters, observer]);
-  const ranked = useMemo(
+  const baseline = useMemo(
     () => rankTowers(visible, observer, settings.environment, settings.rxGainDbi),
     [visible, observer, settings.environment, settings.rxGainDbi],
   );
-  const best = useMemo(() => bestTarget(ranked), [ranked]);
+  // Terrain-aware estimates: elevation profiles to the most promising towers.
+  const terrain = useTerrainRanking(baseline, observer, settings.environment, settings.rxGainDbi, settings.rxHeightM);
+  const ranked = terrain.ranked;
+  const best = terrain.best;
   const heatSources = useMemo(
     () => (settings.coverage === 'heatmap' ? prepareSources(visible, settings.environment, settings.rxGainDbi) : []),
     [settings.coverage, visible, settings.environment, settings.rxGainDbi],
@@ -227,9 +233,8 @@ export function App() {
 
   // ---- actions -------------------------------------------------------------------------
   const aimAtTower = useCallback(
-    (t: Tower) => {
-      const vis = visible.find((v) => v.id === t.id) ?? t;
-      const b = bestCell(vis, observer, settings.environment, settings.rxGainDbi);
+    (t: Tower, view: CompassView = 'aim') => {
+      const b = ranked.find((r) => r.tower.id === t.id)?.best;
       setTarget({
         towerId: t.id,
         lat: t.lat,
@@ -238,16 +243,20 @@ export function App() {
         heightM: b?.cell.heightM ?? t.heightM,
         freqMHz: b?.cell.freqMHz,
       });
+      setCompassView(view);
       setCompassOpen(true);
       setDrawerOpen(false);
     },
-    [visible, observer, settings.environment, settings.rxGainDbi],
+    [ranked],
   );
 
+  /** Top-bar compass: the all-towers signal compass. */
   const openCompass = () => {
-    if (liveTarget) setCompassOpen(true);
-    else if (selected) aimAtTower(selected);
-    else if (best) aimAtTower(best.tower);
+    if (liveTarget) {
+      setCompassView('all');
+      setCompassOpen(true);
+    } else if (selected) aimAtTower(selected, 'all');
+    else if (best) aimAtTower(best.tower, 'all');
     else setError('No towers to aim at yet. Load towers first, or right-click the map to aim at any point.');
   };
 
@@ -340,7 +349,16 @@ export function App() {
             <DisplayPanel settings={settings} onChange={patchSettings} />
           </Section>
           <Section title={`Towers (${visible.length})`}>
-            <TowerList ranked={ranked} selectedId={selectedId} bestId={best?.tower.id ?? null} onSelect={selectFromList} />
+            <TowerList
+              ranked={ranked}
+              sort={settings.towerSort}
+              selectedId={selectedId}
+              bestId={best?.tower.id ?? null}
+              terrainPhase={terrain.phase}
+              terrainChecked={terrain.checked}
+              onSort={(towerSort) => patchSettings({ towerSort })}
+              onSelect={selectFromList}
+            />
           </Section>
           <footer class="credits">
             <p>
@@ -353,92 +371,112 @@ export function App() {
         </nav>
         <div class="scrim" onClick={() => setDrawerOpen(false)} />
 
-        <main class="map-wrap">
-          <MapView
-            towers={visible}
-            structures={structures}
-            observer={observer}
-            target={liveTarget}
-            selectedId={selectedId}
-            movingId={movingId}
-            settings={settings}
-            slots={slots}
-            heatSources={heatSources}
-            pickMode={pickMode}
-            initialView={initialView}
-            onSelect={selectTower}
-            onMoved={(c, z) => {
-              setMapCenter(c);
-              writeHash(c.lat, c.lon, z);
-            }}
-            onPick={(p) => {
-              setPickMode(false);
-              moveObserver({ ...p, kind: 'manual', label: `Picked point ${formatLatLon(p, 4)}` }, { fly: false });
-            }}
-            onContext={(p, action) => {
-              if (action === 'observer') moveObserver({ ...p, kind: 'manual', label: `Picked point ${formatLatLon(p, 4)}` }, { fly: false });
-              else {
-                setTarget({ ...p, label: `point ${formatLatLon(p, 4)}` });
-                setCompassOpen(true);
-              }
-            }}
-            onTowerDragged={(id, p) => setOverrides((o) => ({ ...o, [id]: p }))}
-            onStructureAim={(s) => {
-              setTarget({ lat: s.lat, lon: s.lon, label: s.name ?? `${s.kind}${s.operator ? ` (${s.operator})` : ''}`, heightM: s.heightM });
-              setCompassOpen(true);
-            }}
-            apiRef={(api) => (mapApi.current = api)}
-          />
-
-          {searchHere && (
-            <button type="button" class="btn search-here" onClick={() => load(mapCenter)}>
-              <Icon name="refresh" size={16} /> Search this area
-            </button>
-          )}
-          {settings.source === 'demo' && <div class="demo-badge" title="Simulated data">DEMO DATA · simulated towers</div>}
-          {loading && (
-            <div class="map-loading" role="status">
-              <span class="spinner" /> {loading}
-            </div>
-          )}
-          {error && !drawerOpen && (
-            <div class="map-error" role="alert">
-              <span>{error}</span>
-              <button type="button" class="btn icon-btn ghost" aria-label="Dismiss" onClick={() => setError(null)}>
-                <Icon name="close" size={16} />
-              </button>
-            </div>
-          )}
-          {pickMode && <div class="pick-hint">Click the map to set your location · Esc to cancel</div>}
-
-          <Legend colorBy={settings.colorBy} coverage={settings.coverage} darkMap={darkMap} carriers={facets.carriers} slots={slots} />
-
-          {selected && (
-            <TowerPanel
-              tower={selected}
-              visibleCellIds={visibleCellIds}
-              observer={observer}
-              environment={settings.environment}
-              rxGainDbi={settings.rxGainDbi}
-              colorBy={settings.colorBy}
-              slots={slots}
-              darkMap={darkMap}
+        <div class="map-col">
+          <main class="map-wrap">
+            <MapView
+              towers={visible}
               structures={structures}
-              moving={movingId === selected.id}
-              onClose={() => selectTower(null)}
-              onAim={() => aimAtTower(selected)}
-              onZoom={() => mapApi.current?.flyTo(selected, 17)}
-              onToggleMove={() => setMovingId(movingId === selected.id ? null : selected.id)}
-              onResetPosition={() =>
-                setOverrides((o) => {
-                  const { [selected.id]: _removed, ...rest } = o;
-                  return rest;
-                })
-              }
-              onSnap={(s) => setOverrides((o) => ({ ...o, [selected.id]: { lat: s.lat, lon: s.lon } }))}
+              observer={observer}
+              target={liveTarget}
+              selectedId={selectedId}
+              bestId={best?.tower.id ?? null}
+              movingId={movingId}
+              settings={settings}
+              slots={slots}
+              heatSources={heatSources}
+              pickMode={pickMode}
+              initialView={initialView}
+              onSelect={selectTower}
+              onMoved={(c, z) => {
+                setMapCenter(c);
+                writeHash(c.lat, c.lon, z);
+              }}
+              onPick={(p) => {
+                setPickMode(false);
+                moveObserver({ ...p, kind: 'manual', label: `Picked point ${formatLatLon(p, 4)}` }, { fly: false });
+              }}
+              onContext={(p, action) => {
+                if (action === 'observer') moveObserver({ ...p, kind: 'manual', label: `Picked point ${formatLatLon(p, 4)}` }, { fly: false });
+                else {
+                  setTarget({ ...p, label: `point ${formatLatLon(p, 4)}` });
+                  setCompassView('aim');
+                  setCompassOpen(true);
+                }
+              }}
+              onTowerDragged={(id, p) => setOverrides((o) => ({ ...o, [id]: p }))}
+              onStructureAim={(s) => {
+                setTarget({ lat: s.lat, lon: s.lon, label: s.name ?? `${s.kind}${s.operator ? ` (${s.operator})` : ''}`, heightM: s.heightM });
+                setCompassView('aim');
+                setCompassOpen(true);
+              }}
+              apiRef={(api) => (mapApi.current = api)}
+            />
+
+            {searchHere && (
+              <button type="button" class="btn search-here" onClick={() => load(mapCenter)}>
+                <Icon name="refresh" size={16} /> Search this area
+              </button>
+            )}
+            {settings.source === 'demo' && <div class="demo-badge" title="Simulated data">DEMO DATA · simulated towers</div>}
+            {loading && (
+              <div class="map-loading" role="status">
+                <span class="spinner" /> {loading}
+              </div>
+            )}
+            {error && !drawerOpen && (
+              <div class="map-error" role="alert">
+                <span>{error}</span>
+                <button type="button" class="btn icon-btn ghost" aria-label="Dismiss" onClick={() => setError(null)}>
+                  <Icon name="close" size={16} />
+                </button>
+              </div>
+            )}
+            {pickMode && <div class="pick-hint">Click the map to set your location · Esc to cancel</div>}
+
+            <Legend colorBy={settings.colorBy} coverage={settings.coverage} darkMap={darkMap} carriers={facets.carriers} slots={slots} />
+
+            {selected && (
+              <TowerPanel
+                tower={selected}
+                visibleCellIds={visibleCellIds}
+                observer={observer}
+                environment={settings.environment}
+                rxGainDbi={settings.rxGainDbi}
+                rxHeightM={settings.rxHeightM}
+                profile={terrain.profiles.get(selected.id)}
+                terrain={ranked.find((r) => r.tower.id === selected.id)?.terrain}
+                isBest={best?.tower.id === selected.id}
+                colorBy={settings.colorBy}
+                slots={slots}
+                darkMap={darkMap}
+                structures={structures}
+                moving={movingId === selected.id}
+                onClose={() => selectTower(null)}
+                onAim={() => aimAtTower(selected)}
+                onZoom={() => mapApi.current?.flyTo(selected, 17)}
+                onToggleMove={() => setMovingId(movingId === selected.id ? null : selected.id)}
+                onResetPosition={() =>
+                  setOverrides((o) => {
+                    const { [selected.id]: _removed, ...rest } = o;
+                    return rest;
+                  })
+                }
+                onSnap={(s) => setOverrides((o) => ({ ...o, [selected.id]: { lat: s.lat, lon: s.lon } }))}
+              />
+            )}
+          </main>
+          {best && !loading && (
+            <BestBar
+              best={best}
+              phase={terrain.phase}
+              onShow={() => {
+                selectTower(best.tower.id);
+                mapApi.current?.panTo(best.tower);
+              }}
+              onAim={() => aimAtTower(best.tower)}
             />
           )}
-        </main>
+        </div>
       </div>
 
       {compassOpen && liveTarget && (
@@ -449,6 +487,10 @@ export function App() {
           settings={settings}
           ranked={ranked}
           bestId={best?.tower.id ?? null}
+          initialView={compassView}
+          colorBy={settings.colorBy}
+          slots={slots}
+          terrainPhase={terrain.phase}
           onChangeSettings={patchSettings}
           onRetarget={(id) => {
             const t = towers.find((x) => x.id === id);

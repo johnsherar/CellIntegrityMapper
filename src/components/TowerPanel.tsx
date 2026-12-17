@@ -5,6 +5,8 @@ import { formatBandwidth } from '../lib/filters';
 import { cellColor } from '../lib/colors';
 import { estimateSignal } from '../lib/propagation';
 import { formatCellIdentity } from '../lib/cellid';
+import { LINK_STATUS_TEXT, type ProfilePoint } from '../lib/link';
+import { cellTerrain, type TerrainCheck } from '../lib/ranking';
 import { Icon, SignalBars } from './ui';
 
 interface Props {
@@ -13,6 +15,13 @@ interface Props {
   observer: Observer;
   environment: Environment;
   rxGainDbi: number;
+  rxHeightM: number;
+  /** Terrain profile from the observer to this tower, when it has been checked. */
+  profile?: ProfilePoint[];
+  /** Terrain on the path to this tower's strongest antenna. */
+  terrain?: TerrainCheck;
+  /** This tower has the strongest modeled signal at the observer. */
+  isBest: boolean;
   colorBy: ColorBy;
   slots: Map<string, number>;
   darkMap: boolean;
@@ -41,6 +50,11 @@ export function TowerPanel(p: Props) {
     <aside class="panel tower-panel" aria-label="Tower details">
       <header class="panel-head">
         <div>
+          {p.isBest && (
+            <span class="tr-best">
+              <Icon name="star" size={14} /> Strongest signal at your location
+            </span>
+          )}
           <h2>{t.name ?? carriers.join(' · ')}</h2>
           <p class="muted small">
             {formatDistance(dist)} away · bearing {formatBearing(brg)}
@@ -90,6 +104,18 @@ export function TowerPanel(p: Props) {
         )}
         <dt>Carriers</dt>
         <dd>{carriers.join(', ')}</dd>
+        <dt>Terrain</dt>
+        <dd>
+          {p.terrain ? (
+            <span class={`tr-terrain ${p.terrain.status}`}>
+              <i class="dot" aria-hidden="true" />
+              {LINK_STATUS_TEXT[p.terrain.status]}
+              {p.terrain.lossDb >= 1 ? `, about ${Math.round(p.terrain.lossDb)} dB of loss` : ''}
+            </span>
+          ) : (
+            <span class="muted">not checked (only the most promising towers are)</span>
+          )}
+        </dd>
       </dl>
 
       {nearest && (
@@ -124,6 +150,8 @@ export function TowerPanel(p: Props) {
                 observer={p.observer}
                 env={p.environment}
                 rxGain={p.rxGainDbi}
+                rxHeightM={p.rxHeightM}
+                profile={p.profile}
                 color={cellColor(c, p.colorBy, p.slots, p.darkMap)}
                 dim={!p.visibleCellIds.has(c.id)}
               />
@@ -135,9 +163,20 @@ export function TowerPanel(p: Props) {
   );
 }
 
-function CellRow(props: { cell: Cell; tower: Tower; observer: Observer; env: Environment; rxGain: number; color: string; dim: boolean }) {
+function CellRow(props: {
+  cell: Cell;
+  tower: Tower;
+  observer: Observer;
+  env: Environment;
+  rxGain: number;
+  rxHeightM: number;
+  profile?: ProfilePoint[];
+  color: string;
+  dim: boolean;
+}) {
   const c = props.cell;
-  const est = estimateSignal(c, props.tower, props.observer, props.env, props.rxGain);
+  const terrain = props.profile ? cellTerrain(props.profile, c, props.tower, props.rxHeightM) : undefined;
+  const est = estimateSignal(c, props.tower, props.observer, props.env, props.rxGain, terrain?.lossDb ?? 0);
   const gen = GENERATION_LABEL[generationOf(c.tech)];
   const parts = [
     typeof c.azimuth === 'number'

@@ -21,6 +21,8 @@ interface Props {
   observer: Observer;
   target: Target | null;
   selectedId: string | null;
+  /** The tower with the strongest modeled signal at the observer. */
+  bestId: string | null;
   movingId: string | null;
   settings: Settings;
   slots: Map<string, number>;
@@ -283,9 +285,10 @@ export function MapView(props: Props) {
     for (const t of props.towers) {
       const sel = t.id === props.selectedId;
       const moving = t.id === props.movingId;
+      const best = t.id === props.bestId;
       const colors = towerColors(t, colorBy, props.slots, darkMap);
       let marker: L.Marker | L.CircleMarker;
-      if (dots && !sel && !moving) {
+      if (dots && !sel && !moving && !best) {
         marker = L.circleMarker([t.lat, t.lon], {
           renderer: l.dotRenderer,
           radius: 5,
@@ -296,11 +299,11 @@ export function MapView(props: Props) {
         });
       } else {
         marker = L.marker([t.lat, t.lon], {
-          icon: towerIcon(t, colors, { selected: sel, moving }),
+          icon: towerIcon(t, colors, { selected: sel, moving, best }),
           draggable: moving,
-          zIndexOffset: sel || moving ? 1000 : 0,
+          zIndexOffset: sel || moving ? 1000 : best ? 900 : 0,
           keyboard: true,
-          title: towerTitle(t),
+          title: best ? `${towerTitle(t)} (strongest signal)` : towerTitle(t),
           riseOnHover: true,
         });
         if (moving) {
@@ -316,7 +319,7 @@ export function MapView(props: Props) {
       });
       marker.addTo(l.towers);
     }
-  }, [props.towers, props.selectedId, props.movingId, colorBy, props.slots, darkMap]);
+  }, [props.towers, props.selectedId, props.bestId, props.movingId, colorBy, props.slots, darkMap]);
 
   // ---- OSM structures -------------------------------------------------------------
   useEffect(() => {

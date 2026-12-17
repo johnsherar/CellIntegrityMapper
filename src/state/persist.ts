@@ -17,6 +17,7 @@ export const DEFAULT_SETTINGS: Settings = {
   rxGainDbi: 0,
   rxHeightM: 3,
   alignToleranceDeg: 3,
+  towerSort: 'signal',
 };
 
 /** Denver, Colorado — a neutral starting point until the user picks a location. */

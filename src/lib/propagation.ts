@@ -1,7 +1,8 @@
 /**
  * A deliberately simple radio model used to draw estimated coverage and to rank towers.
- * It is a log-distance path-loss model with a 3GPP-style sector antenna pattern; it
- * ignores terrain and clutter, so its output is a rough guide, not a prediction.
+ * It is a log-distance path-loss model with a 3GPP-style sector antenna pattern. Terrain
+ * is not part of it: callers that have a terrain profile pass the diffraction loss in as
+ * `extraLossDb` (see link.ts). Its output is a rough guide, not a prediction.
  */
 import type { Cell, Environment, LatLon, Tech } from '../types';
 import { angleDiff, bearingDeg, distanceM } from './geo';
@@ -69,6 +70,9 @@ export function referenceEirpDbm(tech: Tech, freqMHz: number): number {
   }
 }
 
+/** Antenna height assumed when a tower's height is unknown, metres above ground. */
+export const DEFAULT_TOWER_HEIGHT_M = 30;
+
 /** Default carrier frequency when a cell's band is unknown. */
 export function defaultFreqMHz(tech: Tech): number {
   switch (tech) {
@@ -120,7 +124,8 @@ export function barsFromQuality(q: number): number {
 
 /**
  * Estimated downlink signal from `cell` (on a tower at `tower`) at `rx`.
- * `rxGainDbi` is the receiving antenna's gain when pointed at the tower.
+ * `rxGainDbi` is the receiving antenna's gain when pointed at the tower; `extraLossDb`
+ * is any additional path loss, such as terrain diffraction.
  */
 export function estimateSignal(
   cell: Cell,
@@ -128,6 +133,7 @@ export function estimateSignal(
   rx: LatLon,
   env: Environment,
   rxGainDbi = 0,
+  extraLossDb = 0,
 ): SignalEstimate {
   const f = cell.freqMHz ?? defaultFreqMHz(cell.tech);
   const d = distanceM(tower, rx);
@@ -140,7 +146,7 @@ export function estimateSignal(
     patternDb = sectorGainDb(offAxis, bw);
     inMainLobe = offAxis <= bw / 2;
   }
-  const dbm = referenceEirpDbm(cell.tech, f) + patternDb + rxGainDbi - pathLossDb(d, f, env);
+  const dbm = referenceEirpDbm(cell.tech, f) + patternDb + rxGainDbi - pathLossDb(d, f, env) - extraLossDb;
   const quality = qualityFromDbm(cell.tech, dbm);
   return {
     dbm,
