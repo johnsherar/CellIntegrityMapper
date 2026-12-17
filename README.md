@@ -52,17 +52,21 @@ cross-origin requests from the browser.
   location, including the terrain between you and the most promising ones. The winner
   gets a star and a "Strongest" flag on the map and heads the tower list (or sort the
   list **Nearest first**). A bar under the map names it, with its band, estimated signal,
-  distance, bearing and line of sight; its **Aim antenna** button opens the aiming
-  compass on that tower. A usable LTE or 5G signal ranks above 3G, and 3G above 2G, even
+  distance, bearing and line of sight; its **Aim antenna** button selects that tower and
+  opens the compass on it. A usable LTE or 5G signal ranks above 3G, and 3G above 2G, even
   when the older signal is stronger: data is usually what you want, and many 2G and 3G
   networks are being switched off.
-- **Signal compass**: the **Compass** button opens a dial with one spoke per nearby
-  tower at its bearing. A longer spoke means a stronger modeled signal; spokes are
-  coloured like the map, dashed when terrain is in the way, and the strongest has a
-  star. The dial turns with the phone and says how far to turn toward the strongest
-  tower. Beside it, the same towers are listed strongest first; pick one and **Aim
-  antenna at this tower** switches to the aiming compass.
-- **Antenna aiming compass**
+- **Compass**: one dial that turns with the phone, so what the antenna faces is at the
+  top. Towers are spokes at their bearings: a longer spoke means a stronger modeled
+  signal, spokes are coloured like the map and dashed when terrain is in the way, and the
+  strongest tower has a star.
+  - With no tower selected, the **Compass** button shows every nearby tower that passes
+    the filters, says how far to turn toward the strongest, and lists the towers
+    strongest first. Tap a spoke or a row (or **Aim at this tower** on the strongest) to
+    select that tower.
+  - With a tower selected (on the map, in the list, from the bar or in the compass), the
+    compass shows just that tower, and **All towers** goes back and clears the
+    selection. The map draws a line from you to the selected tower.
   - Live heading from the phone's compass sensor, corrected from magnetic to true north
     with the World Magnetic Model (WMM2025).
   - "Turn left/right N°" guidance, an alignment tolerance, haptic and audio cues, and
@@ -73,7 +77,9 @@ cross-origin requests from the browser.
   - Gives the elevation angle to set the antenna to, with a live tilt gauge.
   - A terrain path profile checks line of sight and Fresnel-zone clearance using the
     90 m Copernicus surface model from Open-Meteo.
-  - Pick a specific antenna (band) on the tower to aim at, or switch target towers.
+  - Pick a specific antenna (band) on the tower to plan for.
+  - To aim at something other than a tower, right-click or long-press the map (**Aim
+    antenna at this point**), or use **Aim antenna here** on a mapped OpenStreetMap mast.
   - Without a compass sensor (on a desktop, for example) a heading slider stands in for it.
 
 ## How the estimates work, and their limits
@@ -97,7 +103,7 @@ The figures the app shows are estimates. Check them on site before you rely on t
   suburban or rural exponent) with a 3GPP sector antenna pattern and typical transmit
   power per technology. They are rough figures: buildings, foliage, load and tilt all
   change real coverage. The sector wedges and the heatmap ignore terrain; the tower
-  ranking, the bar under the map and both compass views include it.
+  ranking, the bar under the map and the compass include it.
 - **Terrain.** For the most promising towers the app fetches an elevation profile from
   you to the tower (a sample every 75 m or so, 24 to 100 per path) and works out the
   loss from diffraction over hills and ridges with the Bullington method of ITU-R

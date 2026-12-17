@@ -1510,6 +1510,11 @@ input[type='checkbox'] {
   font-size: 18px;
 }
 
+/* The title takes focus when the view changes; it is not a control, so no focus ring. */
+.compass-head h2:focus {
+  outline: none;
+}
+
 .compass-head p {
   margin: 2px 0 0;
 }
@@ -1537,13 +1542,12 @@ input[type='checkbox'] {
   font-size: 14px;
 }
 
-.compass-tabs {
-  max-width: 380px;
-  margin-top: 10px;
+.back-btn {
+  margin-top: 8px;
 }
 
-/* Signal compass (all towers) */
-.rose {
+/* Compass dial: every nearby tower, or just the one being aimed at */
+.dial {
   width: 100%;
   max-width: 360px;
   margin: 0 auto;
@@ -1551,45 +1555,103 @@ input[type='checkbox'] {
   touch-action: manipulation;
 }
 
-.rose-band {
+.dial-band {
   fill: var(--surface-2);
   stroke: var(--border-strong);
   stroke-width: 1.5;
 }
 
-.rose-face {
+.dial.aligned .dial-band {
+  stroke: var(--good-fill);
+  stroke-width: 4;
+}
+
+.dial-face {
   fill: var(--surface);
   stroke: var(--border);
 }
 
-.rose-ahead {
+.dial-ahead {
   fill: var(--accent-soft);
   stroke: var(--accent);
   stroke-opacity: 0.35;
 }
 
-.rose-ring {
+.dial-ring {
   fill: none;
   stroke: var(--grid);
   stroke-width: 1;
 }
 
-.rose .tick {
+.dial .tick {
   stroke: var(--ink-2);
   stroke-width: 1;
 }
 
-.rose-cardinal {
+.dial .tick.major {
+  stroke: var(--ink);
+  stroke-width: 1.75;
+}
+
+.dial-label {
+  fill: var(--ink-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dial-label.cardinal {
   fill: var(--ink);
-  font-size: 12px;
+  font-size: 15px;
   font-weight: 700;
 }
 
-.rose-cardinal.north {
+.dial-label.north {
   fill: var(--accent);
 }
 
-.spoke {
+.dial .tol-arc {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 10;
+  stroke-opacity: 0.3;
+}
+
+.dial.aligned .tol-arc {
+  stroke: var(--good-fill);
+  stroke-opacity: 0.8;
+}
+
+.dial .target-mark {
+  fill: var(--accent);
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+
+.dial.aligned .target-mark {
+  fill: var(--good-fill);
+}
+
+.dial .target-line {
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-dasharray: 3 4;
+}
+
+.dial .lubber {
+  fill: var(--ink);
+}
+
+.dial .lubber-line {
+  stroke: var(--ink);
+  stroke-width: 1.5;
+  stroke-opacity: 0.45;
+}
+
+.dial .hub {
+  fill: var(--ink);
+}
+
+.spoke.pickable {
   cursor: pointer;
 }
 
@@ -1627,14 +1689,6 @@ input[type='checkbox'] {
 .spoke.focus .spoke-end {
   stroke: var(--ink);
   stroke-width: 2.5;
-}
-
-.rose .lubber {
-  fill: var(--ink);
-}
-
-.rose .hub {
-  fill: var(--ink);
 }
 
 .rose-legend {
@@ -1745,90 +1799,11 @@ input[type='checkbox'] {
   font-variant-numeric: tabular-nums;
 }
 
-.rr-aim {
+.rr-go {
   flex: none;
-}
-
-.dial {
-  width: 100%;
-  max-width: 340px;
-  margin: 0 auto;
-  display: block;
-  touch-action: none;
-}
-
-.dial .bezel {
-  fill: var(--surface-2);
-  stroke: var(--border-strong);
-  stroke-width: 1.5;
-}
-
-.dial.aligned .bezel {
-  stroke: var(--good-fill);
-  stroke-width: 4;
-}
-
-.dial .tick {
-  stroke: var(--ink-2);
-  stroke-width: 1;
-}
-
-.dial .tick.major {
-  stroke: var(--ink);
-  stroke-width: 2;
-}
-
-.dial-label {
-  fill: var(--ink-2);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.dial-label.cardinal {
-  fill: var(--ink);
-  font-size: 19px;
-  font-weight: 700;
-}
-
-.dial-label.north {
-  fill: var(--accent);
-}
-
-.dial .tol-arc {
-  fill: none;
-  stroke: var(--accent);
-  stroke-width: 8;
-  stroke-opacity: 0.35;
-}
-
-.dial.aligned .tol-arc {
-  stroke: var(--good-fill);
-  stroke-opacity: 0.8;
-}
-
-.dial .target-mark {
-  fill: var(--accent);
-  stroke: var(--surface);
-  stroke-width: 2;
-}
-
-.dial .target-line {
-  stroke: var(--accent);
-  stroke-width: 2;
-  stroke-dasharray: 3 4;
-}
-
-.dial .lubber {
-  fill: var(--ink);
-}
-
-.dial .lubber-line {
-  stroke: var(--ink);
-  stroke-width: 2;
-}
-
-.dial .hub {
-  fill: var(--ink);
+  display: inline-flex;
+  color: var(--ink-2);
+  transform: rotate(-90deg);
 }
 
 .turn {

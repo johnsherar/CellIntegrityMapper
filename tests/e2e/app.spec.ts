@@ -132,7 +132,7 @@ test.describe('desktop', () => {
     await page.locator('.tower-row').first().click();
     await page.locator('.tower-panel').getByRole('button', { name: 'Aim antenna' }).click();
 
-    const dialog = page.getByRole('dialog', { name: 'Antenna aiming compass' });
+    const dialog = page.getByRole('dialog', { name: /^Aim at / });
     await expect(dialog).toBeVisible();
     // Terrain service is blocked in tests → flat-ground fallback.
     await expect(dialog.getByText('Terrain data unavailable')).toBeVisible();
@@ -161,7 +161,7 @@ test.describe('desktop', () => {
     await page.goto('/');
     await page.locator('.tower-row').first().click();
     await page.locator('.tower-panel').getByRole('button', { name: 'Aim antenna' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Antenna aiming compass' });
+    const dialog = page.getByRole('dialog', { name: /^Aim at / });
     await dialog.getByRole('button', { name: 'Start live compass' }).click();
 
     const bearing = parseFloat((await dialog.locator('.readout .value').first().textContent()) ?? '');
@@ -222,56 +222,81 @@ test.describe('desktop', () => {
     await expect(panel).toContainText('Strongest signal at your location');
     await page.keyboard.press('Escape');
 
-    // …and its shortcut opens the aiming compass on it.
+    // …and its shortcut selects it and opens the compass on just that tower.
     await bar.getByRole('button', { name: 'Aim antenna' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Antenna aiming compass' });
+    const dialog = page.getByRole('dialog', { name: /^Aim at / });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole('heading', { level: 2 })).toHaveText(`Aim at ${best.name}`);
-    await expect(dialog.getByRole('radio', { name: 'Aim at one tower' })).toHaveAttribute('aria-checked', 'true');
+    await expect(dialog.locator('.compass-head')).toContainText('Strongest signal');
+    await expect(dialog.locator('.dial .spoke.best')).toHaveCount(1);
+    await dialog.getByRole('button', { name: 'Close compass' }).click();
+    await expect(panel).toContainText('Strongest signal at your location');
   });
 
-  test('signal compass shows every nearby tower and hands off to aiming', async ({ page }) => {
+  test('compass: every nearby tower until one is selected, then just that tower', async ({ page }) => {
     await page.goto('/');
     await expect(page.locator('.tower-row').first()).toBeVisible();
     await page.getByRole('button', { name: 'Compass', exact: true }).click();
 
-    const dialog = page.getByRole('dialog', { name: 'Signal compass' });
-    await expect(dialog).toBeVisible();
-    await expect(dialog.getByRole('radio', { name: 'All towers' })).toHaveAttribute('aria-checked', 'true');
-
-    const spokes = dialog.locator('.rose .spoke');
+    // Nothing selected: every nearby tower, the strongest starred, and no single target.
+    const all = page.getByRole('dialog', { name: 'All nearby towers' });
+    await expect(all).toBeVisible();
+    const spokes = all.locator('.dial .spoke');
     expect(await spokes.count()).toBeGreaterThan(3);
-    await expect(dialog.locator('.rose .spoke.best')).toHaveCount(1);
-    const rows = dialog.locator('.rose-list > li');
+    await expect(all.locator('.dial .spoke.best')).toHaveCount(1);
+    await expect(all.locator('.dial .target-mark')).toHaveCount(0);
+    await expect(all.getByRole('button', { name: 'All towers' })).toHaveCount(0);
+    const rows = all.locator('.rose-list > li');
     expect(await rows.count()).toBeGreaterThanOrEqual(await spokes.count());
-    // The list is strongest first and opens on the strongest tower.
+    // The list is strongest first, and the card names the strongest tower.
     await expect(rows.first().getByRole('img', { name: 'Strongest signal' })).toBeVisible();
-    await expect(dialog.locator('.rose-card')).toContainText('Strongest signal');
+    await expect(all.locator('.rose-card')).toContainText('Strongest signal');
 
     const firstMeta = (await rows.first().locator('.rr-main .muted').textContent()) ?? '';
     const bm = firstMeta.match(/(\d{3})° [NESW]{1,3}/);
     expect(bm, firstMeta).not.toBeNull();
     const bearing = Number(bm![1]);
-
-    const slider = dialog.locator('input[type=range]');
+    const slider = all.locator('input[type=range]');
     await slider.fill(String(bearing));
-    await expect(dialog.locator('.turn')).toContainText('Strongest tower ahead');
+    await expect(all.locator('.turn')).toContainText('Strongest tower ahead');
     await slider.fill(String((bearing + 90) % 360));
-    await expect(dialog.locator('.turn')).toContainText(/Strongest: turn left (89|90|91)°/);
+    await expect(all.locator('.turn')).toContainText(/Strongest: turn left (89|90|91)°/);
 
-    // Picking another tower in the list moves the focus card and the highlighted spoke.
-    const title = dialog.locator('.rose-card-title');
-    const firstTitle = await title.textContent();
+    // Pointing at a row highlights its spoke.
+    await rows.nth(1).locator('.rose-row').hover();
+    await expect(all.locator('.dial .spoke.focus')).toHaveCount(1);
+
+    // Tapping a tower selects it, and the compass shows just that tower.
+    const meta = (await rows.nth(1).locator('.rr-main .muted').textContent()) ?? '';
+    const dm = meta.match(/(\d+(?:\.\d+)? k?m) · (\d{3})° /);
+    expect(dm, meta).not.toBeNull();
     await rows.nth(1).locator('.rose-row').click();
-    await expect(rows.nth(1).locator('.rose-row')).toHaveAttribute('aria-pressed', 'true');
-    await expect(title).not.toHaveText(firstTitle ?? '');
-    await expect(dialog.locator('.rose .spoke.focus')).toHaveCount(1);
+    const one = page.getByRole('dialog', { name: /^Aim at / });
+    await expect(one).toBeVisible();
+    await expect(one.locator('.dial .spoke')).toHaveCount(1);
+    await expect(one.locator('.dial .target-mark')).toHaveCount(1);
+    await expect(one.locator('.readout').nth(3).locator('.value')).toHaveText(dm![1]);
+    const bearingTrue = parseFloat((await one.locator('.readout .value').first().textContent()) ?? '');
+    expect(Math.abs(bearingTrue - Number(dm![2]))).toBeLessThanOrEqual(0.5);
+    const name = (await one.getByRole('heading', { level: 2 }).textContent()) ?? '';
+    await expect(one.locator('.turn')).toBeVisible();
 
-    await dialog.getByRole('button', { name: 'Aim antenna at this tower' }).click();
-    const aim = page.getByRole('dialog', { name: 'Antenna aiming compass' });
-    await expect(aim).toBeVisible();
-    await expect(aim.getByRole('heading', { level: 2 })).toContainText('Aim at');
-    await expect(aim.locator('.turn')).toBeVisible();
+    // It stays selected on the map, so the top-bar compass comes back to it.
+    await one.getByRole('button', { name: 'Close compass' }).click();
+    await expect(page.locator('.tower-panel')).toBeVisible();
+    await page.getByRole('button', { name: 'Compass', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: /^Aim at / }).getByRole('heading', { level: 2 })).toHaveText(name);
+
+    // "All towers" clears the selection.
+    await page.getByRole('button', { name: 'All towers' }).click();
+    await expect(all).toBeVisible();
+    await all.getByRole('button', { name: 'Close compass' }).click();
+    await expect(page.locator('.tower-panel')).toHaveCount(0);
+
+    // The strongest card aims at the strongest tower.
+    await page.getByRole('button', { name: 'Compass', exact: true }).click();
+    await all.getByRole('button', { name: 'Aim at this tower' }).click();
+    await expect(page.getByRole('dialog', { name: /^Aim at / }).locator('.compass-head')).toContainText('Strongest signal');
   });
 
   test('terrain: flat ground gives clear paths and the compass reuses the fetched terrain', async ({ page }) => {
@@ -285,7 +310,7 @@ test.describe('desktop', () => {
 
     const fetched = requests.length;
     await bar.getByRole('button', { name: 'Aim antenna' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Antenna aiming compass' });
+    const dialog = page.getByRole('dialog', { name: /^Aim at / });
     await expect(dialog.locator('.link-status')).toContainText('Clear line of sight');
     await expect(dialog.locator('.readout').nth(2)).toContainText('from terrain');
     // The path to the strongest tower was already fetched for the ranking.
@@ -317,7 +342,7 @@ test.describe('desktop', () => {
     // The aiming compass shows the same blocked path.
     await oldRow.click();
     await page.locator('.tower-panel').getByRole('button', { name: 'Aim antenna' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Antenna aiming compass' });
+    const dialog = page.getByRole('dialog', { name: /^Aim at / });
     await expect(dialog.locator('.link-status')).toContainText('Terrain blocks line of sight');
   });
   test('OpenCelliD: downloads only the chosen technologies and networks', async ({ page }) => {
@@ -379,7 +404,7 @@ test.describe('mobile', () => {
     await page.locator('.menu-btn').click();
     await page.locator('.tower-row').first().click();
     await page.locator('.tower-panel').getByRole('button', { name: 'Aim antenna' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Antenna aiming compass' });
+    const dialog = page.getByRole('dialog', { name: /^Aim at / });
     await expect(dialog).toBeVisible();
     await expect(dialog.locator('.turn')).toBeVisible();
 
@@ -402,15 +427,15 @@ test.describe('mobile', () => {
     expect(box.height).toBeLessThan(vp.height * 0.3);
 
     await bar.locator('.bb-aim').click();
-    await expect(page.getByRole('dialog', { name: 'Antenna aiming compass' })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: /^Aim at / })).toBeVisible();
   });
 
-  test('@mobile signal compass fits the screen without horizontal scrolling', async ({ page }) => {
+  test('@mobile all-towers compass fits the screen, and a tower opens at the top', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByRole('region', { name: 'Strongest signal' })).toBeVisible();
     await page.getByRole('button', { name: 'Compass', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'Signal compass' });
-    await expect(dialog.locator('.rose')).toBeVisible();
+    const dialog = page.getByRole('dialog', { name: 'All nearby towers' });
+    await expect(dialog.locator('.dial')).toBeVisible();
     await expect(dialog.locator('.rose-list > li').first()).toBeAttached();
 
     const overflow = await page.evaluate(() => {
@@ -419,5 +444,11 @@ test.describe('mobile', () => {
     });
     expect(overflow.scroll).toBeLessThanOrEqual(overflow.client + 1);
     expect(overflow.doc).toBeLessThanOrEqual(overflow.vw + 1);
+
+    // Choosing a tower far down the list shows its compass from the top.
+    await dialog.locator('.rose-list .rose-row').last().click();
+    const one = page.getByRole('dialog', { name: /^Aim at / });
+    await expect(one.getByRole('heading', { level: 2 })).toBeInViewport();
+    await expect(one.getByRole('button', { name: 'All towers' })).toBeInViewport();
   });
 });

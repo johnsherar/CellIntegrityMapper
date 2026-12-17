@@ -13,32 +13,35 @@ import { AudioGuide } from '../lib/audioGuide';
 import type { AimMode } from '../lib/orientation';
 import { Field, Icon, NumberInput, Segmented, SignalBars } from './ui';
 import { PathProfile } from './PathProfile';
-import { SignalRose } from './SignalRose';
+import { CompassDial, type DialTower } from './CompassDial';
 import { bySignal, cellTerrain, type RankedTower } from '../lib/ranking';
-
-export type CompassView = 'aim' | 'all';
 
 interface Props {
   observer: Observer;
-  target: Target;
+  /** What to aim at: a tower (the selected one) or a point. Null shows every nearby tower. */
+  target: Target | null;
+  /** The tower being aimed at, if the target is a tower. */
   tower: Tower | null;
   settings: Settings;
-  /** Towers with terrain-aware signal estimates, nearest first. */
+  /** Towers that pass the filters, with terrain-aware signal estimates, nearest first. */
   ranked: RankedTower[];
   bestId: string | null;
-  initialView: CompassView;
   colorBy: ColorBy;
   slots: Map<string, number>;
   terrainPhase: TerrainPhase;
   onChangeSettings(patch: Partial<Settings>): void;
-  onRetarget(towerId: string): void;
+  /** Aim at one tower (selects it). */
+  onSelectTower(towerId: string): void;
+  /** Back to every nearby tower (clears the selection). */
+  onShowAll(): void;
   onObserverUpdate(o: Observer): void;
   onClose(): void;
 }
 
-/** Towers within this many degrees of the heading count as "ahead" on the signal compass. */
+/** Towers within this many degrees of the heading count as "ahead". */
 const AHEAD_DEG = 15;
-const ROSE_MAX = 24;
+/** Most towers drawn and listed in the all-towers view. */
+const MAX_TOWERS = 24;
 
 const SENSOR_TEXT: Record<SensorStatus, string> = {
   off: 'Compass sensor is off.',
@@ -50,6 +53,14 @@ const SENSOR_TEXT: Record<SensorStatus, string> = {
   insecure: 'Sensors need a secure (https://) page. Open the app over HTTPS.',
 };
 
+const carriersOf = (t: Tower) => [...new Set(t.cells.map((c) => c.carrier))];
+const towerName = (t: Tower) => t.name ?? carriersOf(t).join(' · ');
+
+/**
+ * The compass. With nothing selected it shows every nearby tower as a spoke (longer =
+ * stronger modeled signal), the strongest starred; with a tower (or point) selected it
+ * shows just that one, with everything needed to aim a directional antenna at it.
+ */
 export function Compass(p: Props) {
   const { observer, target, settings } = p;
   const [aimMode, setAimMode] = useState<AimMode | 'auto'>('auto');
@@ -59,76 +70,95 @@ export function Compass(p: Props) {
   const [vibrateOn, setVibrateOn] = useState(true);
   const [followGps, setFollowGps] = useState(false);
   const [cellId, setCellId] = useState<string | null>(null);
-  const [view, setView] = useState<CompassView>(p.initialView);
-  const [focusId, setFocusId] = useState<string | null>(null);
-  const [profile, setProfile] = useState<ProfileSample[] | null>(null);
-  const [profileErr, setProfileErr] = useState<string | null>(null);
-  const [profileLoading, setProfileLoading] = useState(false);
+  const [hoverId, setHoverId] = useState<string | null>(null);
   const sensor = useDeviceHeading(aimMode);
   const audio = useRef(new AudioGuide());
   const wasAligned = useRef(false);
+  const box = useRef<HTMLDivElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
 
-  const dist = distanceM(observer, target);
-  const bearingTrue = bearingDeg(observer, target);
-  const declination = useMemo(() => declinationDeg(observer), [observer.lat.toFixed(2), observer.lon.toFixed(2)]);
-  const bearingMag = trueToMagnetic(bearingTrue, declination);
-
-  // Terrain profile from the observer to the target (cached from the tower ranking when possible).
+  // Each view starts at the top, with focus on its title (the button that switched views is gone).
+  const viewKey = target ? (target.towerId ?? `${target.lat},${target.lon}`) : '';
   useEffect(() => {
-    const ac = new AbortController();
-    setProfileErr(null);
-    setProfileLoading(true);
-    terrainProfile(observer, target, undefined, ac.signal)
-      .then(setProfile)
-      .catch((e) => {
-        if ((e as Error).name !== 'AbortError') {
-          setProfile(null);
-          setProfileErr('Terrain data unavailable; tilt assumes flat ground.');
-        }
-      })
-      .finally(() => setProfileLoading(false));
-    return () => ac.abort();
-  }, [observer.lat, observer.lon, target.lat, target.lon]);
+    box.current?.scrollTo({ top: 0 });
+    title.current?.focus({ preventScroll: true });
+  }, [viewKey]);
 
-  // Cells on the target, strongest first (terrain included), for choosing which antenna/frequency to plan for.
-  const cells = useMemo(() => {
-    if (!p.tower) return [];
-    return p.tower.cells
-      .map((c) => {
-        const terrain = profile ? cellTerrain(profile, c, p.tower!, settings.rxHeightM) : undefined;
-        return { c, est: estimateSignal(c, p.tower!, observer, settings.environment, settings.rxGainDbi, terrain?.lossDb ?? 0) };
-      })
-      .sort((a, b) => b.est.quality - a.est.quality || b.est.dbm - a.est.dbm);
-  }, [p.tower, observer, settings.environment, settings.rxGainDbi, settings.rxHeightM, profile]);
-  const chosen: Cell | undefined = cells.find((x) => x.c.id === cellId)?.c ?? cells[0]?.c;
-  const freq = chosen?.freqMHz ?? target.freqMHz ?? 1900;
-  const txHeight = chosen?.heightM ?? target.heightM ?? p.tower?.heightM ?? DEFAULT_TOWER_HEIGHT_M;
-  const link = useMemo(
-    () => (profile ? analyzeLink(profile, settings.rxHeightM, txHeight, freq) : null),
-    [profile, settings.rxHeightM, txHeight, freq],
-  );
-
-  const elevation = link ? link.elevationDeg : elevationAngleDeg(settings.rxHeightM, txHeight, dist);
-
+  const declination = useMemo(() => declinationDeg(observer), [observer.lat.toFixed(2), observer.lon.toFixed(2)]);
   // Heading in degrees true.
   const live = sensor.state.status === 'active' && sensor.state.heading !== null;
   const headingTrue = live
     ? norm360(sensor.state.heading! + (reference === 'magnetic' ? declination : 0))
     : manualHeading;
-  const delta = angleDiff(headingTrue, bearingTrue);
-  const aligned = Math.abs(delta) <= settings.alignToleranceDeg;
+  const uiDark = useMemo(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false, []);
+  const colorFor = (c: Cell | undefined) => (c ? cellColor(c, p.colorBy, p.slots, uiDark) : ramp(uiDark).other);
+  const relText = (bearing: number) => {
+    const rel = angleDiff(headingTrue, bearing);
+    return Math.abs(rel) <= AHEAD_DEG ? 'ahead' : `${Math.abs(rel).toFixed(0)}° to your ${rel > 0 ? 'right' : 'left'}`;
+  };
+
+  // ---- one target ----------------------------------------------------------------
+  const dist = target ? distanceM(observer, target) : 0;
+  const bearingTrue = target ? bearingDeg(observer, target) : 0;
+  const bearingMag = trueToMagnetic(bearingTrue, declination);
+
+  // Terrain profile from the observer to the target (its elevation points are cached from the ranking).
+  const profileKey = target ? `${observer.lat},${observer.lon}|${target.lat},${target.lon}` : '';
+  const [fetched, setFetched] = useState<{ key: string; samples: ProfileSample[] | null }>({ key: '', samples: null });
+  const profile = fetched.key === profileKey ? fetched.samples : null;
+  const profileErr = !!target && fetched.key === profileKey && fetched.samples === null;
+  const profileLoading = !!target && fetched.key !== profileKey;
+  useEffect(() => {
+    if (!target) return;
+    const key = profileKey;
+    const ac = new AbortController();
+    terrainProfile(observer, target, undefined, ac.signal)
+      .then((samples) => setFetched({ key, samples }))
+      .catch((e) => (e as Error).name !== 'AbortError' && setFetched({ key, samples: null }));
+    return () => ac.abort();
+  }, [profileKey]);
+
+  // Cells on the target, strongest first (terrain included), for choosing which antenna/frequency to plan for.
+  const cells = useMemo(() => {
+    if (!p.tower) return [];
+    const tower = p.tower;
+    return tower.cells
+      .map((c) => {
+        const terrain = profile ? cellTerrain(profile, c, tower, settings.rxHeightM) : undefined;
+        return { c, est: estimateSignal(c, tower, observer, settings.environment, settings.rxGainDbi, terrain?.lossDb ?? 0) };
+      })
+      .sort((a, b) => b.est.quality - a.est.quality || b.est.dbm - a.est.dbm);
+  }, [p.tower, observer, settings.environment, settings.rxGainDbi, settings.rxHeightM, profile]);
+  const chosenItem = cells.find((x) => x.c.id === cellId) ?? cells[0];
+  const chosen: Cell | undefined = chosenItem?.c;
+  const freq = chosen?.freqMHz ?? target?.freqMHz ?? 1900;
+  const txHeight = chosen?.heightM ?? target?.heightM ?? p.tower?.heightM ?? DEFAULT_TOWER_HEIGHT_M;
+  const link = useMemo(
+    () => (profile ? analyzeLink(profile, settings.rxHeightM, txHeight, freq) : null),
+    [profile, settings.rxHeightM, txHeight, freq],
+  );
+  const elevation = link ? link.elevationDeg : elevationAngleDeg(settings.rxHeightM, txHeight, dist);
+  const delta = target ? angleDiff(headingTrue, bearingTrue) : 0;
+  const aligned = !!target && Math.abs(delta) <= settings.alignToleranceDeg;
   const pitch = sensor.state.pitch;
   const tiltDelta = pitch !== null ? elevation - pitch : null;
+  const isBest = !!p.tower && p.tower.id === p.bestId;
 
-  // Feedback: audio + vibration.
+  // Feedback while aiming at one target: audio + vibration. The all-towers view has neither.
   useEffect(() => {
+    if (!target) {
+      audio.current.stop();
+      setAudioOn(false);
+      wasAligned.current = false;
+      return;
+    }
     audio.current.update(delta, aligned);
     if (aligned && !wasAligned.current && vibrateOn && live) navigator.vibrate?.(60);
     wasAligned.current = aligned;
-  }, [delta, aligned, vibrateOn, live]);
+  }, [!!target, delta, aligned, vibrateOn, live]);
   useEffect(() => () => audio.current.stop(), []);
 
-  // Keep the screen awake while aiming.
+  // Keep the screen awake while the compass is open.
   useEffect(() => {
     let lock: { release(): Promise<void> } | null = null;
     const nav = navigator as unknown as { wakeLock?: { request(t: 'screen'): Promise<{ release(): Promise<void> }> } };
@@ -175,30 +205,46 @@ export function Compass(p: Props) {
     }
   };
 
-  const nearby = p.ranked.slice(0, 12);
-
-  // ---- signal compass (all towers) ---------------------------------------------
-  const roseTowers = useMemo(() => bySignal(p.ranked).slice(0, ROSE_MAX), [p.ranked]);
-  const uiDark = useMemo(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false, []);
-  const colorFor = (r: RankedTower) => (r.best ? cellColor(r.best.cell, p.colorBy, p.slots, uiDark) : ramp(uiDark).other);
-  const focus = roseTowers.find((r) => r.tower.id === (focusId ?? p.bestId)) ?? roseTowers[0] ?? null;
-  const bestR = roseTowers.find((r) => r.tower.id === p.bestId) ?? null;
+  // ---- every nearby tower -----------------------------------------------------------
+  const shown = useMemo(() => bySignal(p.ranked).slice(0, MAX_TOWERS), [p.ranked]);
+  const bestR = p.ranked.find((r) => r.tower.id === p.bestId) ?? null;
   const bestRel = bestR ? angleDiff(headingTrue, bestR.bearing) : 0;
-  const roseLegend = useMemo(() => {
+  const legend = useMemo(() => {
     const m = new Map<string, string>();
-    for (const r of roseTowers) if (r.best) m.set(colorFor(r), cellColorLabel(r.best.cell, p.colorBy, p.slots));
+    for (const r of shown) if (r.best) m.set(colorFor(r.best.cell), cellColorLabel(r.best.cell, p.colorBy, p.slots));
     return [...m.entries()];
-  }, [roseTowers, p.colorBy, p.slots]);
-  const aimAt = (id: string) => {
-    p.onRetarget(id);
-    setView('aim');
-  };
-  const relText = (bearing: number) => {
-    const rel = angleDiff(headingTrue, bearing);
-    return Math.abs(rel) <= AHEAD_DEG ? 'ahead' : `${Math.abs(rel).toFixed(0)}° to your ${rel > 0 ? 'right' : 'left'}`;
-  };
+  }, [shown, p.colorBy, p.slots]);
 
-  const sensorBlock = (withAudio: boolean) => (
+  const dialTowers: DialTower[] = useMemo(() => {
+    if (target) {
+      if (!p.tower || !chosenItem) return [];
+      return [
+        {
+          id: p.tower.id,
+          bearing: bearingTrue,
+          quality: chosenItem.est.quality,
+          color: colorFor(chosenItem.c),
+          label: `${towerName(p.tower)}: ≈${Math.round(chosenItem.est.dbm)} dBm, ${formatDistance(dist)} at ${formatBearing(bearingTrue)}`,
+          best: isBest,
+          blocked: link?.status === 'blocked',
+        },
+      ];
+    }
+    // Weakest first, so the strongest spokes are drawn on top.
+    return [...shown].reverse().map((r) => ({
+      id: r.tower.id,
+      bearing: r.bearing,
+      quality: r.best?.est.quality ?? 0,
+      color: colorFor(r.best?.cell),
+      label: `${towerName(r.tower)}: ${r.best ? `≈${Math.round(r.best.est.dbm)} dBm, ` : ''}${formatDistance(r.distanceM)} at ${formatBearing(r.bearing)}${
+        r.terrain?.status === 'blocked' ? ', terrain in the way' : ''
+      }`,
+      best: r.tower.id === p.bestId,
+      blocked: r.terrain?.status === 'blocked',
+    }));
+  }, [target, p.tower, chosenItem, bearingTrue, dist, isBest, link, shown, p.bestId, p.colorBy, p.slots]);
+
+  const sensorBlock = (
     <>
       <div class="sensor-controls">
         {sensor.state.status === 'off' || sensor.state.status === 'denied' || sensor.state.status === 'unsupported' ? (
@@ -210,7 +256,7 @@ export function Compass(p: Props) {
             Stop sensor
           </button>
         )}
-        {withAudio && (
+        {target && (
           <button type="button" class={`btn ${audioOn ? 'active' : ''}`} onClick={toggleAudio} aria-pressed={audioOn}>
             <Icon name={audioOn ? 'sound' : 'mute'} size={18} /> Audio guide
           </button>
@@ -291,24 +337,40 @@ export function Compass(p: Props) {
     </details>
   );
 
+  const dialLabel = target
+    ? `Compass: ${target.label} at ${Math.round(bearingTrue)} degrees, heading ${Math.round(headingTrue)} degrees`
+    : `Compass with ${shown.length} towers${
+        bestR ? `; strongest ${formatDistance(bestR.distanceM)} away at ${Math.round(bestR.bearing)} degrees` : ''
+      }. The list next to it has the same towers.`;
+
   return (
-    <div class="compass-overlay" role="dialog" aria-modal="true" aria-label={view === 'aim' ? 'Antenna aiming compass' : 'Signal compass'}>
-      <div class="compass">
+    <div class="compass-overlay" role="dialog" aria-modal="true" aria-labelledby="compass-title">
+      <div class="compass" ref={box}>
         <header class="compass-head">
           <div class="grow">
-            {view === 'aim' ? (
+            {target ? (
               <>
-                <h2>Aim at {target.label}</h2>
+                <h2 id="compass-title" ref={title} tabIndex={-1}>
+                  Aim at {target.label}
+                </h2>
                 <p class="muted small">
+                  {isBest && (
+                    <span class="tr-best">
+                      <Icon name="star" size={13} /> Strongest signal ·
+                    </span>
+                  )}{' '}
                   {formatDistance(dist)} away
                   {p.tower?.positionEstimated && !p.tower.positionOverridden ? ` · position estimated ±${p.tower.positionAccuracyM ?? '?'} m` : ''}
                 </p>
               </>
             ) : (
               <>
-                <h2>Signal compass</h2>
+                <h2 id="compass-title" ref={title} tabIndex={-1}>
+                  All nearby towers
+                </h2>
                 <p class="muted small">
-                  {roseTowers.length} strongest of {p.ranked.length} nearby towers · longer spoke = stronger modeled signal
+                  {p.ranked.length > shown.length ? `${shown.length} strongest of ${p.ranked.length} towers` : `${shown.length} towers`} ·
+                  longer spoke = stronger modeled signal · tap one to aim at it
                 </p>
               </>
             )}
@@ -317,305 +379,286 @@ export function Compass(p: Props) {
             <Icon name="close" />
           </button>
         </header>
-        <div class="compass-tabs">
-          <Segmented<CompassView>
-            label="Compass view"
-            value={view}
-            onChange={setView}
-            options={[
-              { value: 'aim', label: 'Aim at one tower' },
-              { value: 'all', label: 'All towers' },
-            ]}
-          />
-        </div>
+        {target && (
+          <button type="button" class="btn small ghost back-btn" onClick={p.onShowAll}>
+            <Icon name="back" size={16} /> All towers
+          </button>
+        )}
 
-        {view === 'all' ? (
-          <div class="compass-grid">
-            <div class="compass-left">
-              <SignalRose
-                towers={roseTowers}
-                heading={headingTrue}
-                bestId={p.bestId}
-                focusId={focus?.tower.id ?? null}
-                aheadDeg={AHEAD_DEG}
-                colorFor={colorFor}
-                onFocus={setFocusId}
-              />
-              <div class="turn" aria-live="polite">
-                {bestR ? (
-                  Math.abs(bestRel) <= AHEAD_DEG ? (
+        <div class="compass-grid">
+          <div class="compass-left">
+            <CompassDial
+              heading={headingTrue}
+              towers={dialTowers}
+              aim={target ? { bearing: bearingTrue, tolerance: settings.alignToleranceDeg, aligned } : undefined}
+              aheadDeg={AHEAD_DEG}
+              highlightId={target ? null : hoverId}
+              label={dialLabel}
+              onPick={target ? undefined : p.onSelectTower}
+              onHover={target ? undefined : setHoverId}
+            />
+            {target ? (
+              <>
+                <div class={`turn ${aligned ? 'aligned' : ''}`} aria-live="polite">
+                  {aligned ? (
                     <>
-                      <span class="turn-big">Strongest tower ahead</span>
-                      <span class="muted small">heading {formatBearing(headingTrue)} true</span>
+                      <span class="turn-big">On target</span>
+                      <span class="muted small">within ±{settings.alignToleranceDeg}°</span>
                     </>
                   ) : (
                     <>
                       <span class="turn-big">
-                        Strongest: turn {bestRel > 0 ? 'right' : 'left'} {Math.abs(bestRel).toFixed(0)}°
+                        Turn {delta > 0 ? 'right' : 'left'} {Math.abs(delta).toFixed(0)}°
                       </span>
                       <span class="muted small">heading {formatBearing(headingTrue)} true</span>
                     </>
-                  )
+                  )}
+                </div>
+                <TiltGauge elevation={elevation} pitch={pitch} />
+                <p class="small center">
+                  {tiltDelta === null ? (
+                    <>
+                      Set antenna elevation to <strong>{fmtSigned(elevation)}</strong>
+                    </>
+                  ) : Math.abs(tiltDelta) <= 1 ? (
+                    <strong class="good">Elevation on target ({fmtSigned(elevation)})</strong>
+                  ) : (
+                    <>
+                      Tilt <strong>{tiltDelta > 0 ? 'up' : 'down'} {Math.abs(tiltDelta).toFixed(1)}°</strong> (target {fmtSigned(elevation)})
+                    </>
+                  )}
+                </p>
+              </>
+            ) : (
+              <div class="turn" aria-live="polite">
+                {bestR ? (
+                  <>
+                    <span class="turn-big">
+                      {Math.abs(bestRel) <= AHEAD_DEG
+                        ? 'Strongest tower ahead'
+                        : `Strongest: turn ${bestRel > 0 ? 'right' : 'left'} ${Math.abs(bestRel).toFixed(0)}°`}
+                    </span>
+                    <span class="muted small">heading {formatBearing(headingTrue)} true</span>
+                  </>
                 ) : (
                   <span class="turn-big">No towers</span>
                 )}
               </div>
-              {sensorBlock(false)}
-            </div>
+            )}
+            {sensorBlock}
+          </div>
 
-            <div class="compass-right">
-              <p class="rose-legend small">
-                {roseLegend.map(([color, label]) => (
-                  <span>
-                    <i class="sw" style={{ background: color }} />
-                    {label}
-                  </span>
-                ))}
-                <span>
-                  <Icon name="star" size={13} /> strongest
-                </span>
-                <span>
-                  <svg width="22" height="8" aria-hidden="true">
-                    <line x1="1" y1="4" x2="21" y2="4" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3" />
-                  </svg>
-                  terrain in the way
-                </span>
-                <span>rings: 1 to 4 bars, outer ring strongest</span>
-              </p>
-              {p.terrainPhase === 'checking' && (
-                <p class="loading small">
-                  <span class="spinner" /> Checking terrain to the strongest towers…
+          <div class="compass-right">
+            {target ? (
+              <>
+                <div class="readouts">
+                  <div class="readout">
+                    <span class="label">Bearing (true)</span>
+                    <span class="value">{bearingTrue.toFixed(1)}°</span>
+                    <span class="muted small">{cardinal(bearingTrue)}</span>
+                  </div>
+                  <div class="readout">
+                    <span class="label">Magnetic compass</span>
+                    <span class="value">{bearingMag.toFixed(1)}°</span>
+                    <span class="muted small">declination {formatDeclination(declination)}</span>
+                  </div>
+                  <div class="readout">
+                    <span class="label">Elevation</span>
+                    <span class="value">{fmtSigned(elevation)}</span>
+                    <span class="muted small">{link ? 'from terrain' : 'flat ground'}</span>
+                  </div>
+                  <div class="readout">
+                    <span class="label">Distance</span>
+                    <span class="value">{formatDistance(dist)}</span>
+                    <span class="muted small">
+                      tower {txHeight} m · you {settings.rxHeightM} m
+                    </span>
+                  </div>
+                </div>
+                <p class="hint">
+                  With a handheld compass, point the antenna at <strong>{bearingMag.toFixed(0)}° magnetic</strong>. Polarisation: most
+                  LTE/5G sectors are cross-polarised (±45°), so a dual-polarised or slant-mounted antenna works best.
                 </p>
-              )}
-              {p.terrainPhase === 'unavailable' && <p class="note small">Terrain data unavailable, so signal estimates ignore hills.</p>}
 
-              {focus && (
-                <div class="rose-card">
-                  {focus.tower.id === p.bestId && (
+                <h3>Path to tower</h3>
+                {profileLoading && (
+                  <p class="loading small">
+                    <span class="spinner" /> Loading terrain…
+                  </p>
+                )}
+                {profileErr && <p class="note small">Terrain data unavailable; tilt assumes flat ground.</p>}
+                {link && (
+                  <>
+                    <p class={`link-status ${link.status}`}>
+                      <span class="dot" aria-hidden="true" />
+                      <strong>{LINK_STATUS_TEXT[link.status]}</strong>
+                      {link.status !== 'clear' && (
+                        <span class="muted small">
+                          {' '}
+                          · worst point {formatDistance(link.worstAtM)} from you,{' '}
+                          {link.worstClearanceM < 0
+                            ? `${Math.abs(Math.round(link.worstClearanceM))} m above the line`
+                            : `${Math.round(link.worstFresnelRatio * 100)}% Fresnel clearance`}
+                        </span>
+                      )}
+                    </p>
+                    <PathProfile link={link} rxLabel={`You +${settings.rxHeightM} m`} txLabel={`Tower +${txHeight} m`} />
+                    <p class="hint">
+                      Terrain from a 90 m surface model at {formatFreq(freq)}: hills and large forests or city blocks show up, single
+                      buildings and trees do not. Raise your antenna if the line of sight is blocked.
+                    </p>
+                  </>
+                )}
+
+                {cells.length > 0 && (
+                  <>
+                    <h3>Antennas on this tower</h3>
+                    <ul class="cells compact">
+                      {cells.slice(0, 8).map(({ c, est }) => (
+                        <li class={`cell ${chosen?.id === c.id ? 'chosen' : ''}`}>
+                          <button type="button" class="cell-pick" onClick={() => setCellId(c.id)} aria-pressed={chosen?.id === c.id}>
+                            <div class="cell-main">
+                              <div class="cell-title">
+                                <strong>{GENERATION_LABEL[generationOf(c.tech)]}</strong> {c.band ?? ''} {c.freqMHz ? `· ${formatFreq(c.freqMHz)}` : ''}{' '}
+                                <span class="muted">· {c.carrier}</span>
+                              </div>
+                              <div class="muted small">
+                                {typeof c.azimuth === 'number'
+                                  ? est.inMainLobe
+                                    ? `Sector faces you (az ${Math.round(c.azimuth)}°)`
+                                    : `Sector points ${Math.round(est.offAxisDeg ?? 0)}° away from you (az ${Math.round(c.azimuth)}°)`
+                                  : 'Omni / direction unknown'}
+                              </div>
+                            </div>
+                            <div class="cell-side">
+                              <SignalBars bars={est.bars} />
+                              <span class="small">≈{Math.round(est.dbm)} dBm</span>
+                            </div>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                    <p class="hint">Estimates include your antenna gain ({settings.rxGainDbi} dBi). Tap an antenna to plan the path for its frequency.</p>
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <p class="rose-legend small">
+                  {legend.map(([color, label]) => (
+                    <span>
+                      <i class="sw" style={{ background: color }} />
+                      {label}
+                    </span>
+                  ))}
+                  <span>
+                    <Icon name="star" size={13} /> strongest
+                  </span>
+                  <span>
+                    <svg width="22" height="8" aria-hidden="true">
+                      <line x1="1" y1="4" x2="21" y2="4" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3" />
+                    </svg>
+                    terrain in the way
+                  </span>
+                  <span>rings: 1 to 4 bars, outer ring strongest</span>
+                </p>
+                {p.terrainPhase === 'checking' && (
+                  <p class="loading small">
+                    <span class="spinner" /> Checking terrain to the strongest towers…
+                  </p>
+                )}
+                {p.terrainPhase === 'unavailable' && <p class="note small">Terrain data unavailable, so signal estimates ignore hills.</p>}
+
+                {bestR && (
+                  <div class="rose-card">
                     <span class="tr-best">
                       <Icon name="star" size={14} /> Strongest signal
                     </span>
-                  )}
-                  <strong class="rose-card-title">
-                    {focus.tower.name ?? [...new Set(focus.tower.cells.map((c) => c.carrier))].join(' · ')}
-                  </strong>
-                  {focus.tower.name && <span class="muted small">{[...new Set(focus.tower.cells.map((c) => c.carrier))].join(', ')}</span>}
-                  {focus.best && (
-                    <span class="rose-card-signal">
-                      <SignalBars bars={focus.best.est.bars} />
-                      <strong>≈{Math.round(focus.best.est.dbm)} dBm</strong>
-                      <span class="muted small">
-                        {focus.best.est.metric} · {GENERATION_LABEL[generationOf(focus.best.cell.tech)]} {focus.best.cell.band ?? ''}
-                        {focus.best.cell.freqMHz ? ` · ${formatFreq(focus.best.cell.freqMHz)}` : ''}
-                      </span>
-                    </span>
-                  )}
-                  <span class="small">
-                    {formatDistance(focus.distanceM)} · {formatBearing(focus.bearing)} true ·{' '}
-                    {trueToMagnetic(focus.bearing, declination).toFixed(0)}° magnetic · {relText(focus.bearing)}
-                  </span>
-                  {focus.terrain ? (
-                    <span class={`rose-terrain small ${focus.terrain.status}`}>
-                      <i class="dot" aria-hidden="true" />
-                      {LINK_STATUS_TEXT[focus.terrain.status]}
-                      {focus.terrain.lossDb >= 1 ? `, about ${Math.round(focus.terrain.lossDb)} dB of terrain loss` : ''}
-                    </span>
-                  ) : (
-                    <span class="rose-terrain small muted">Terrain not checked for this tower</span>
-                  )}
-                  <button type="button" class="btn primary" onClick={() => aimAt(focus.tower.id)}>
-                    <Icon name="compass" size={18} /> Aim antenna at this tower
-                  </button>
-                </div>
-              )}
-
-              <h3>Nearby towers by signal</h3>
-              <ol class="rose-list" aria-label="Nearby towers, strongest signal first">
-                {roseTowers.map((r) => {
-                  const id = r.tower.id;
-                  const carriers = [...new Set(r.tower.cells.map((c) => c.carrier))].join(', ');
-                  return (
-                    <li class={`${id === focus?.tower.id ? 'focus' : ''}`}>
-                      <button type="button" class="rose-row" onClick={() => setFocusId(id)} aria-pressed={id === focus?.tower.id}>
-                        <i class="sw" style={{ background: colorFor(r) }} />
-                        <span class="rr-main">
-                          <span class="rr-name">
-                            {id === p.bestId && <Icon name="star" size={13} title="Strongest signal" />} {carriers}
-                          </span>
-                          <span class="muted small">
-                            {r.best ? `${GENERATION_LABEL[generationOf(r.best.cell.tech)]} ${r.best.cell.band ?? ''} · ` : ''}
-                            {formatDistance(r.distanceM)} · {formatBearing(r.bearing)}
-                            {r.terrain && r.terrain.status !== 'clear' ? ` · ${LINK_STATUS_SHORT[r.terrain.status]}` : ''}
-                          </span>
+                    <strong class="rose-card-title">{towerName(bestR.tower)}</strong>
+                    {bestR.tower.name && <span class="muted small">{carriersOf(bestR.tower).join(', ')}</span>}
+                    {bestR.best && (
+                      <span class="rose-card-signal">
+                        <SignalBars bars={bestR.best.est.bars} />
+                        <strong>≈{Math.round(bestR.best.est.dbm)} dBm</strong>
+                        <span class="muted small">
+                          {bestR.best.est.metric} · {GENERATION_LABEL[generationOf(bestR.best.cell.tech)]} {bestR.best.cell.band ?? ''}
+                          {bestR.best.cell.freqMHz ? ` · ${formatFreq(bestR.best.cell.freqMHz)}` : ''}
                         </span>
-                        {r.best && (
-                          <span class="rr-side">
-                            <SignalBars bars={r.best.est.bars} />
-                            <span class="small">{Math.round(r.best.est.dbm)} dBm</span>
-                          </span>
-                        )}
-                      </button>
-                      <button type="button" class="btn icon-btn ghost rr-aim" onClick={() => aimAt(id)} aria-label={`Aim at ${carriers}, ${formatDistance(r.distanceM)} ${cardinal(r.bearing)}`}>
-                        <Icon name="compass" size={18} />
-                      </button>
-                    </li>
-                  );
-                })}
-              </ol>
-              {p.ranked.length > roseTowers.length && (
-                <p class="muted small">
-                  Showing the {roseTowers.length} strongest of {p.ranked.length} towers. Filters in the sidebar narrow the list.
-                </p>
-              )}
-              {settingsBlock}
-            </div>
-          </div>
-        ) : (
-          <div class="compass-grid">
-            <div class="compass-left">
-              <Dial heading={headingTrue} bearing={bearingTrue} tolerance={settings.alignToleranceDeg} aligned={aligned} />
-              <div class={`turn ${aligned ? 'aligned' : ''}`} aria-live="polite">
-                {aligned ? (
-                  <>
-                    <span class="turn-big">On target</span>
-                    <span class="muted small">within ±{settings.alignToleranceDeg}°</span>
-                  </>
-                ) : (
-                  <>
-                    <span class="turn-big">
-                      Turn {delta > 0 ? 'right' : 'left'} {Math.abs(delta).toFixed(0)}°
-                    </span>
-                    <span class="muted small">heading {formatBearing(headingTrue)} true</span>
-                  </>
-                )}
-              </div>
-
-              <TiltGauge elevation={elevation} pitch={pitch} />
-              <p class="small center">
-                {tiltDelta === null ? (
-                  <>
-                    Set antenna elevation to <strong>{fmtSigned(elevation)}</strong>
-                  </>
-                ) : Math.abs(tiltDelta) <= 1 ? (
-                  <strong class="good">Elevation on target ({fmtSigned(elevation)})</strong>
-                ) : (
-                  <>
-                    Tilt <strong>{tiltDelta > 0 ? 'up' : 'down'} {Math.abs(tiltDelta).toFixed(1)}°</strong> (target {fmtSigned(elevation)})
-                  </>
-                )}
-              </p>
-
-              {sensorBlock(true)}
-            </div>
-
-            <div class="compass-right">
-              <div class="readouts">
-                <div class="readout">
-                  <span class="label">Bearing (true)</span>
-                  <span class="value">{bearingTrue.toFixed(1)}°</span>
-                  <span class="muted small">{cardinal(bearingTrue)}</span>
-                </div>
-                <div class="readout">
-                  <span class="label">Magnetic compass</span>
-                  <span class="value">{bearingMag.toFixed(1)}°</span>
-                  <span class="muted small">declination {formatDeclination(declination)}</span>
-                </div>
-                <div class="readout">
-                  <span class="label">Elevation</span>
-                  <span class="value">{fmtSigned(elevation)}</span>
-                  <span class="muted small">{link ? 'from terrain' : 'flat ground'}</span>
-                </div>
-                <div class="readout">
-                  <span class="label">Distance</span>
-                  <span class="value">{formatDistance(dist)}</span>
-                  <span class="muted small">tower {txHeight} m · you {settings.rxHeightM} m</span>
-                </div>
-              </div>
-              <p class="hint">
-                With a handheld compass, point the antenna at <strong>{bearingMag.toFixed(0)}° magnetic</strong>. Polarisation: most
-                LTE/5G sectors are cross-polarised (±45°), so a dual-polarised or slant-mounted antenna works best.
-              </p>
-
-              <h3>Path to tower</h3>
-              {profileLoading && !link && (
-                <p class="loading small">
-                  <span class="spinner" /> Loading terrain…
-                </p>
-              )}
-              {profileErr && <p class="note small">{profileErr}</p>}
-              {link && (
-                <>
-                  <p class={`link-status ${link.status}`}>
-                    <span class="dot" aria-hidden="true" />
-                    <strong>{LINK_STATUS_TEXT[link.status]}</strong>
-                    {link.status !== 'clear' && (
-                      <span class="muted small">
-                        {' '}
-                        · worst point {formatDistance(link.worstAtM)} from you,{' '}
-                        {link.worstClearanceM < 0
-                          ? `${Math.abs(Math.round(link.worstClearanceM))} m above the line`
-                          : `${Math.round(link.worstFresnelRatio * 100)}% Fresnel clearance`}
                       </span>
                     )}
+                    <span class="small">
+                      {formatDistance(bestR.distanceM)} · {formatBearing(bestR.bearing)} true ·{' '}
+                      {trueToMagnetic(bestR.bearing, declination).toFixed(0)}° magnetic · {relText(bestR.bearing)}
+                    </span>
+                    {bestR.terrain ? (
+                      <span class={`rose-terrain small ${bestR.terrain.status}`}>
+                        <i class="dot" aria-hidden="true" />
+                        {LINK_STATUS_TEXT[bestR.terrain.status]}
+                        {bestR.terrain.lossDb >= 1 ? `, about ${Math.round(bestR.terrain.lossDb)} dB of terrain loss` : ''}
+                      </span>
+                    ) : (
+                      <span class="rose-terrain small muted">Terrain not checked yet</span>
+                    )}
+                    <button type="button" class="btn primary" onClick={() => p.onSelectTower(bestR.tower.id)}>
+                      <Icon name="compass" size={18} /> Aim at this tower
+                    </button>
+                  </div>
+                )}
+
+                <h3>Nearby towers by signal</h3>
+                {shown.length ? (
+                  <ol class="rose-list" aria-label="Nearby towers, strongest signal first">
+                    {shown.map((r) => {
+                      const id = r.tower.id;
+                      return (
+                        <li class={id === hoverId ? 'focus' : ''}>
+                          <button
+                            type="button"
+                            class="rose-row"
+                            onClick={() => p.onSelectTower(id)}
+                            onMouseEnter={() => setHoverId(id)}
+                            onMouseLeave={() => setHoverId(null)}
+                            onFocus={() => setHoverId(id)}
+                            onBlur={() => setHoverId(null)}
+                          >
+                            <i class="sw" style={{ background: colorFor(r.best?.cell) }} />
+                            <span class="rr-main">
+                              <span class="rr-name">
+                                {id === p.bestId && <Icon name="star" size={13} title="Strongest signal" />} {carriersOf(r.tower).join(', ')}
+                              </span>
+                              <span class="muted small">
+                                {r.best ? `${GENERATION_LABEL[generationOf(r.best.cell.tech)]} ${r.best.cell.band ?? ''} · ` : ''}
+                                {formatDistance(r.distanceM)} · {formatBearing(r.bearing)}
+                                {r.terrain && r.terrain.status !== 'clear' ? ` · ${LINK_STATUS_SHORT[r.terrain.status]}` : ''}
+                              </span>
+                            </span>
+                            {r.best && (
+                              <span class="rr-side">
+                                <SignalBars bars={r.best.est.bars} />
+                                <span class="small">{Math.round(r.best.est.dbm)} dBm</span>
+                              </span>
+                            )}
+                            <span class="rr-go" aria-hidden="true">
+                              <Icon name="chevron" size={18} />
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                ) : (
+                  <p class="muted small">No towers pass the filters here. Load towers, or loosen the filters in the sidebar.</p>
+                )}
+                {p.ranked.length > shown.length && (
+                  <p class="muted small">
+                    Showing the {shown.length} strongest of {p.ranked.length} towers. Filters in the sidebar narrow the list.
                   </p>
-                  <PathProfile link={link} rxLabel={`You +${settings.rxHeightM} m`} txLabel={`Tower +${txHeight} m`} />
-                  <p class="hint">
-                    Terrain from a 90 m surface model at {formatFreq(freq)}: hills and large forests or city blocks show up, single
-                    buildings and trees do not. Raise your antenna if the line of sight is blocked.
-                  </p>
-                </>
-              )}
-
-              {cells.length > 0 && (
-                <>
-                  <h3>Antennas on this tower</h3>
-                  <ul class="cells compact">
-                    {cells.slice(0, 8).map(({ c, est }) => (
-                      <li class={`cell ${chosen?.id === c.id ? 'chosen' : ''}`}>
-                        <button type="button" class="cell-pick" onClick={() => setCellId(c.id)} aria-pressed={chosen?.id === c.id}>
-                          <div class="cell-main">
-                            <div class="cell-title">
-                              <strong>{GENERATION_LABEL[generationOf(c.tech)]}</strong> {c.band ?? ''} {c.freqMHz ? `· ${formatFreq(c.freqMHz)}` : ''}{' '}
-                              <span class="muted">· {c.carrier}</span>
-                            </div>
-                            <div class="muted small">
-                              {typeof c.azimuth === 'number'
-                                ? est.inMainLobe
-                                  ? `Sector faces you (az ${Math.round(c.azimuth)}°)`
-                                  : `Sector points ${Math.round(est.offAxisDeg ?? 0)}° away from you (az ${Math.round(c.azimuth)}°)`
-                                : 'Omni / direction unknown'}
-                            </div>
-                          </div>
-                          <div class="cell-side">
-                            <SignalBars bars={est.bars} />
-                            <span class="small">≈{Math.round(est.dbm)} dBm</span>
-                          </div>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                  <p class="hint">Estimates include your antenna gain ({settings.rxGainDbi} dBi). Tap an antenna to plan the path for its frequency.</p>
-                </>
-              )}
-
-              {nearby.length > 1 && (
-                <Field label="Switch target">
-                  <select value={target.towerId ?? ''} onChange={(e) => p.onRetarget((e.target as HTMLSelectElement).value)}>
-                    {!target.towerId && <option value="">{target.label}</option>}
-                    {nearby.map((r) => (
-                      <option value={r.tower.id}>
-                        {formatDistance(r.distanceM)} {cardinal(r.bearing)} · {[...new Set(r.tower.cells.map((c) => c.carrier))].join(', ')}
-                        {r.tower.id === p.bestId ? ' ★ best' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-              )}
-
-              {settingsBlock}
-            </div>
+                )}
+              </>
+            )}
+            {settingsBlock}
           </div>
-        )}
+        </div>
       </div>
     </div>
   );
@@ -623,59 +666,6 @@ export function Compass(p: Props) {
 
 function fmtSigned(v: number): string {
   return `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}°`;
-}
-
-/** Compass rose that rotates with the heading; the target marker sits at its bearing. */
-function Dial({ heading, bearing, tolerance, aligned }: { heading: number; bearing: number; tolerance: number; aligned: boolean }) {
-  const ticks = [];
-  for (let a = 0; a < 360; a += 5) {
-    const major = a % 30 === 0;
-    const mid = a % 10 === 0;
-    ticks.push(
-      <line
-        x1="0"
-        y1={-128}
-        x2="0"
-        y2={major ? -112 : mid ? -118 : -122}
-        class={major ? 'tick major' : 'tick'}
-        transform={`rotate(${a})`}
-      />,
-    );
-  }
-  const labels = [0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330].map((a) => {
-    const text = a === 0 ? 'N' : a === 90 ? 'E' : a === 180 ? 'S' : a === 270 ? 'W' : String(a);
-    return (
-      <g transform={`rotate(${a}) translate(0 -96)`}>
-        <text class={`dial-label ${a % 90 === 0 ? 'cardinal' : ''} ${a === 0 ? 'north' : ''}`} transform={`rotate(${-a + heading})`} text-anchor="middle" dominant-baseline="central">
-          {text}
-        </text>
-      </g>
-    );
-  });
-  const arc = (r: number, from: number, to: number) => {
-    const p = (a: number) => [r * Math.sin((a * Math.PI) / 180), -r * Math.cos((a * Math.PI) / 180)];
-    const [x1, y1] = p(from);
-    const [x2, y2] = p(to);
-    return `M${x1},${y1} A${r},${r} 0 ${to - from > 180 ? 1 : 0} 1 ${x2},${y2}`;
-  };
-  return (
-    <svg class={`dial ${aligned ? 'aligned' : ''}`} viewBox="-162 -162 324 324" role="img" aria-label={`Compass: target at ${Math.round(bearing)} degrees, heading ${Math.round(heading)} degrees`}>
-      <circle r="140" class="bezel" />
-      <g transform={`rotate(${-heading})`}>
-        {ticks}
-        {labels}
-        <path d={arc(134, bearing - tolerance, bearing + tolerance)} class="tol-arc" />
-        <g transform={`rotate(${bearing})`}>
-          <line x1="0" y1="-20" x2="0" y2="-78" class="target-line" />
-          <path d="M0,-139 L-11,-119 L11,-119 Z" class="target-mark" />
-        </g>
-      </g>
-      {/* fixed lubber mark outside the ring: where the antenna points */}
-      <path d="M0,-142 L-11,-160 L11,-160 Z" class="lubber" />
-      <line x1="0" y1="-82" x2="0" y2="0" class="lubber-line" />
-      <circle r="5" class="hub" />
-    </svg>
-  );
 }
 
 /** Vertical bubble showing current pitch against the target elevation (±15° window). */

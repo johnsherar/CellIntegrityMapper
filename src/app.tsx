@@ -32,7 +32,7 @@ import { DisplayPanel } from './components/DisplayPanel';
 import { TowerList } from './components/TowerList';
 import { TowerPanel } from './components/TowerPanel';
 import { Legend } from './components/Legend';
-import { Compass, type CompassView } from './components/Compass';
+import { Compass } from './components/Compass';
 import { BestBar } from './components/BestBar';
 
 function geoErrorText(err: GeolocationPositionError): string {
@@ -75,9 +75,9 @@ export function App() {
   const [mapCenter, setMapCenter] = useState<LatLon>(initialView);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [movingId, setMovingId] = useState<string | null>(null);
-  const [target, setTarget] = useState<Target | null>(null);
+  /** A point to aim at that is not a tower (picked on the map, or a mapped mast). */
+  const [aimPoint, setAimPoint] = useState<Target | null>(null);
   const [compassOpen, setCompassOpen] = useState(false);
-  const [compassView, setCompassView] = useState<CompassView>('aim');
   const [pickMode, setPickMode] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [csv, setCsv] = useState<{ name: string; towers: Tower[]; notes: string[] } | null>(null);
@@ -233,50 +233,50 @@ export function App() {
   const darkMap = isDarkBasemap(settings.basemap);
   const shownCells = visibleCellIds.size;
 
-  // A target that is a tower follows that tower if its position is corrected.
-  const liveTarget = useMemo(() => {
-    if (!target?.towerId) return target;
-    const t = towers.find((x) => x.id === target.towerId);
-    return t ? { ...target, lat: t.lat, lon: t.lon } : target;
-  }, [target, towers]);
-  const targetTower = useMemo(() => (liveTarget?.towerId ? (towers.find((t) => t.id === liveTarget.towerId) ?? null) : null), [liveTarget, towers]);
+  // The compass aims at the selected tower (following it if its position is corrected), or else at a
+  // point picked on the map; with neither it shows every nearby tower.
+  const target = useMemo<Target | null>(
+    () => (selected ? { towerId: selected.id, lat: selected.lat, lon: selected.lon, label: towerLabel(selected), heightM: selected.heightM } : aimPoint),
+    [selected, aimPoint],
+  );
 
   const searchHere =
     settings.source !== 'csv' && loadedCenter !== null && distanceM(mapCenter, loadedCenter) > settings.radiusKm * 1000 * 0.6;
 
   // ---- actions -------------------------------------------------------------------------
-  const aimAtTower = useCallback(
-    (t: Tower, view: CompassView = 'aim') => {
-      const b = ranked.find((r) => r.tower.id === t.id)?.best;
-      setTarget({
-        towerId: t.id,
-        lat: t.lat,
-        lon: t.lon,
-        label: towerLabel(t),
-        heightM: b?.cell.heightM ?? t.heightM,
-        freqMHz: b?.cell.freqMHz,
-      });
-      setCompassView(view);
-      setCompassOpen(true);
-      setDrawerOpen(false);
-    },
-    [ranked],
-  );
-
-  /** Top-bar compass: the all-towers signal compass. */
-  const openCompass = () => {
-    if (liveTarget) {
-      setCompassView('all');
-      setCompassOpen(true);
-    } else if (selected) aimAtTower(selected, 'all');
-    else if (best) aimAtTower(best.tower, 'all');
-    else setError('No towers to aim at yet. Load towers first, or right-click the map to aim at any point.');
-  };
-
   const selectTower = useCallback((id: string | null) => {
     setSelectedId(id);
     if (id === null) setMovingId(null);
+    else setAimPoint(null);
   }, []);
+
+  /** Selects a tower (bringing it into view) and opens the compass on just that tower. */
+  const aimAtTower = useCallback(
+    (t: Tower) => {
+      if (t.id !== selectedId) mapApi.current?.panTo(t);
+      selectTower(t.id);
+      setCompassOpen(true);
+      setDrawerOpen(false);
+    },
+    [selectedId, selectTower],
+  );
+
+  /** Aims at a point that is not a tower. */
+  const aimAtPoint = (p: Target) => {
+    selectTower(null);
+    setAimPoint(p);
+    setCompassOpen(true);
+  };
+
+  /** Top-bar compass: just the selected tower (or aimed point) if there is one, otherwise every nearby tower. */
+  const openCompass = () => {
+    if (!target && !ranked.length) {
+      setError('No towers to show yet. Load towers or loosen the filters, or right-click the map to aim at any point.');
+      return;
+    }
+    setCompassOpen(true);
+    setDrawerOpen(false);
+  };
 
   const selectFromList = (id: string) => {
     selectTower(id);
@@ -391,7 +391,7 @@ export function App() {
               towers={visible}
               structures={structures}
               observer={observer}
-              target={liveTarget}
+              target={target}
               selectedId={selectedId}
               bestId={best?.tower.id ?? null}
               movingId={movingId}
@@ -411,18 +411,12 @@ export function App() {
               }}
               onContext={(p, action) => {
                 if (action === 'observer') moveObserver({ ...p, kind: 'manual', label: `Picked point ${formatLatLon(p, 4)}` }, { fly: false });
-                else {
-                  setTarget({ ...p, label: `point ${formatLatLon(p, 4)}` });
-                  setCompassView('aim');
-                  setCompassOpen(true);
-                }
+                else aimAtPoint({ ...p, label: `point ${formatLatLon(p, 4)}` });
               }}
               onTowerDragged={(id, p) => setOverrides((o) => ({ ...o, [id]: p }))}
-              onStructureAim={(s) => {
-                setTarget({ lat: s.lat, lon: s.lon, label: s.name ?? `${s.kind}${s.operator ? ` (${s.operator})` : ''}`, heightM: s.heightM });
-                setCompassView('aim');
-                setCompassOpen(true);
-              }}
+              onStructureAim={(s) =>
+                aimAtPoint({ lat: s.lat, lon: s.lon, label: s.name ?? `${s.kind}${s.operator ? ` (${s.operator})` : ''}`, heightM: s.heightM })
+              }
               apiRef={(api) => (mapApi.current = api)}
             />
 
@@ -493,22 +487,25 @@ export function App() {
         </div>
       </div>
 
-      {compassOpen && liveTarget && (
+      {compassOpen && (
         <Compass
           observer={observer}
-          target={liveTarget}
-          tower={targetTower}
+          target={target}
+          tower={selected}
           settings={settings}
           ranked={ranked}
           bestId={best?.tower.id ?? null}
-          initialView={compassView}
           colorBy={settings.colorBy}
           slots={slots}
           terrainPhase={terrain.phase}
           onChangeSettings={patchSettings}
-          onRetarget={(id) => {
+          onSelectTower={(id) => {
             const t = towers.find((x) => x.id === id);
             if (t) aimAtTower(t);
+          }}
+          onShowAll={() => {
+            selectTower(null);
+            setAimPoint(null);
           }}
           onObserverUpdate={(o) => setObserver(o)}
           onClose={() => setCompassOpen(false)}
