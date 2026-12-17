@@ -61,6 +61,22 @@ function fakeTime() {
   };
 }
 
+const OSM3S_ERROR = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en" lang="en">
+<head>
+  <meta http-equiv="content-type" content="text/html; charset=utf-8" lang="en"/>
+  <title>OSM3S Response</title>
+</head>
+<body>
+
+<p>The data included in this document is from www.openstreetmap.org. The data is made available under ODbL.</p>
+<p><strong style="color:#FF0000">Error</strong>: runtime error: open64: 0 Success /osm3s_osm_base Dispatcher_Client::request_read_and_idx::rate_limited. Please check /api/status for the quota of your IP address. </p>
+
+</body>
+</html>
+`;
+
 const BOX_A = [39, -106, 40, -104];
 const BOX_B = [40, -106, 41, -104];
 const BOX_C = [41, -106, 42, -104];
@@ -140,7 +156,8 @@ describe('download-masts', () => {
       if (box.startsWith('40')) return json({ elements: [ELEMENTS[0]] });
       // A query that runs out of time still answers 200, with a remark.
       if (url.includes('overpass-api.de')) return json({ elements: [], remark: 'runtime error: Query timed out in "query" at line 3 after 181 seconds.' });
-      return new Response('<html><body>Checking your\n browser</body></html>', { headers: { 'Content-Type': 'text/html' } });
+      // Some errors come as an HTML page, opening with the same title and licence every time.
+      return new Response(OSM3S_ERROR, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
     });
     const logs = [];
     const r = await downloadMasts({ dir, boxes: [BOX_A, BOX_B], fetchImpl: o.fetchImpl, now: RUN, log: (s) => logs.push(s), ...fakeTime() });
@@ -148,7 +165,10 @@ describe('download-masts', () => {
     // The box never downloaded goes first; the failing one is asked of both servers, three times.
     expect(o.queries()[0]).toBe(`overpass-api.de ${BOX_B}`);
     expect(o.queries().filter((q) => q.endsWith(String(BOX_A)))).toHaveLength(6);
-    expect(r.errors).toEqual(['[39, -106, 40, -104] overpass.private.coffee: the answer was not JSON (text/html): Checking your browser']);
+    expect(r.errors).toEqual([
+      '[39, -106, 40, -104] overpass.private.coffee: the answer was not JSON (text/html; charset=utf-8): Error : runtime error: open64: 0 Success /osm3s_osm_base Dispatcher_Client::request_read_and_idx::rate_limited. Please check /api/status for the quota of your IP address.',
+    ]);
+    expect(logs).toContain('Box 1 of 2 [40, -106, 41, -104]: 1 mast, from overpass-api.de');
     expect(logs).toContain('  overpass-api.de: runtime error: Query timed out in "query" at line 3 after 181 seconds.');
     expect(logs).toContain('Box 2 of 2 [39, -106, 40, -104]: failed; it keeps its previous masts');
     expect(readOut(dir).boxes).toEqual([old, { box: BOX_B, downloaded: RUN.toISOString(), elements: [slimElement(ELEMENTS[0])] }]);

@@ -74,10 +74,14 @@ export function slimElement(e) {
 const boxKey = (box) => box.join(',');
 const plural = (n, one, many) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 const realSleep = (ms) => new Promise((r) => setTimeout(r, ms));
-/** Server text for a log line: tags dropped, on one line, short. */
-const brief = (text, max = 120) =>
+/**
+ * Server text for a log line: tags dropped, on one line, short. Overpass reports some
+ * errors as an HTML page that opens with its title and licence: those are dropped too.
+ */
+const brief = (text, max = 200) =>
   String(text)
     .replace(/<[^>]*>/g, ' ')
+    .replace(/OSM3S Response|The data included in this document is from www\.openstreetmap\.org\. The data is made available under ODbL\./g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, max);
@@ -155,12 +159,12 @@ async function ask(url, box, { fetchImpl, requestTimeoutMs }) {
     return { error: `the answer was not JSON (${res.headers.get('content-type') ?? 'no content type'}): ${brief(text)}` };
   }
   // A query that runs out of time or memory still answers 200, with a remark.
-  if (json.remark && /error/i.test(json.remark)) return { error: brief(json.remark, 160) };
+  if (json.remark && /error/i.test(json.remark)) return { error: brief(json.remark) };
   if (!Array.isArray(json.elements)) return { error: 'no elements in the answer' };
   return { elements: json.elements };
 }
 
-/** A box's elements: every server in turn, then again after each retry delay while time allows. */
+/** A box's elements and the server that gave them: every server in turn, then again after each retry delay while time allows. */
 async function queryBox(box, o) {
   const errors = [];
   for (let round = 0; round <= o.retryDelaysMs.length; round++) {
@@ -177,7 +181,7 @@ async function queryBox(box, o) {
         await o.sleep(wait * 1000);
       }
       const r = await ask(url, box, o);
-      if (r.elements) return r.elements;
+      if (r.elements) return { elements: r.elements, host };
       errors.push(`${host}: ${r.error}`);
       o.log(`  ${host}: ${r.error}`);
     }
@@ -243,9 +247,9 @@ export async function downloadMasts({
     if (i > 0) await sleep(pauseMs);
     const box = due[i];
     const label = `Box ${i + 1} of ${due.length} [${box.join(', ')}]`;
-    let found;
+    let found, host;
     try {
-      found = await queryBox(box, { fetchImpl, log, sleep, outOfTime, retryDelaysMs, maxSlotWaitMs, requestTimeoutMs });
+      ({ elements: found, host } = await queryBox(box, { fetchImpl, log, sleep, outOfTime, retryDelaysMs, maxSlotWaitMs, requestTimeoutMs }));
     } catch (e) {
       errors.push(`[${box.join(', ')}] ${e.message}`);
       failedInARow++;
@@ -261,7 +265,7 @@ export async function downloadMasts({
     saved.set(boxKey(box), { box, downloaded: now.toISOString(), elements: [...elements.values()] });
     save();
     downloaded++;
-    log(`${label}: ${plural(elements.size, 'mast', 'masts')}`);
+    log(`${label}: ${plural(elements.size, 'mast', 'masts')}, from ${host}`);
   }
 
   const masts = new Set(entries().flatMap((b) => b.elements.map((e) => `${e.type}/${e.id}`)));
@@ -290,8 +294,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const clean = (s) => String(s).replace(/[^A-Za-z0-9 _.,:;()[\]/'=+-]/g, ' ');
   let changed = false;
   try {
+    // Push builds pass a shorter budget, so a deploy is not held up for long.
+    const minutes = Number(process.env.MAST_BUDGET_MINUTES);
     const r = await downloadMasts({
       dir,
+      ...(minutes > 0 ? { budgetMs: minutes * 60_000 } : {}),
       log: (s) => console.log(s),
       onChange: () => {
         changed = true;

@@ -175,8 +175,10 @@ How it works:
   masts and towers mapped in OpenStreetMap for the US and its territories, in 28 boxes,
   from the Overpass API. It needs no key. Each run downloads only the boxes more than
   six days old, one query at a time, waiting for a free query slot as the public servers
-  ask, so each box is refreshed about once a week and most runs make no request at all.
-  A box that fails keeps its previous masts and is tried again on the next run. The masts
+  ask, for up to 20 minutes (4 on a push, so a deploy isn't held up), so each box is
+  refreshed about once a week and most runs make no request at all. A box that fails
+  keeps its previous masts and is tried again on the next run, and the first download
+  is spread over a few runs when the servers are busy. The masts
   are published as tiles under `osm/` (`osm/manifest.json` lists the boxes covered and
   the masts per tile), and the app reads masts from there inside those boxes; elsewhere
   it asks the Overpass API as before. Data © OpenStreetMap contributors, ODbL 1.0.

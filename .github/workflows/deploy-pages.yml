@@ -112,7 +112,11 @@ jobs:
       - name: Refresh the OpenStreetMap masts
         id: masts
         continue-on-error: true
-        # The script stops starting boxes after 20 minutes; this is the backstop.
+        env:
+          # Daily and manual runs give the masts 20 minutes; a push, which waits on the
+          # deploy, 4. The script starts no box after its time is up; timeout-minutes is
+          # the backstop.
+          MAST_BUDGET_MINUTES: ${{ github.event_name == 'push' && '4' || '20' }}
         timeout-minutes: 35
         run: node scripts/download-masts.mjs osm-raw
 
