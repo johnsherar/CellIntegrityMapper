@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { fakeGetInArea } from '../fakes/opencellid';
 import { dailyFixture, dailySite, type DailyFixture } from '../fakes/daily';
 import { destination } from '../../src/lib/geo';
+import { TERRARIUM_URL, terrariumTile } from '../fakes/terrarium';
 
 // Keep runs deterministic: the app is served locally and every third-party
 // request (map tiles, terrain, OSM masts, geocoding) is refused. The app must
@@ -26,19 +27,21 @@ function bearingTo(a: LatLon, b: LatLon) {
   return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
 }
 
-/** Answers the Open-Meteo elevation API from `elevationAt`; returns the number of points in each request. */
+// Node's Buffer (a Uint8Array), without pulling @types/node into the typecheck.
+declare const Buffer: { from(bytes: Uint8Array): Uint8Array };
+
+/** Serves terrain tiles built from `elevationAt`; returns the tile URLs requested. */
 async function mockElevation(page: Page, elevationAt: (p: LatLon) => number) {
-  const requests: number[] = [];
-  await page.route(/^https:\/\/api\.open-meteo\.com\/v1\/elevation\?/, (route) => {
-    const url = new URL(route.request().url());
-    const lats = (url.searchParams.get('latitude') ?? '').split(',').map(Number);
-    const lons = (url.searchParams.get('longitude') ?? '').split(',').map(Number);
-    requests.push(lats.length);
-    return route.fulfill({
+  const requests: string[] = [];
+  await page.route(TERRARIUM_URL, async (route) => {
+    const url = route.request().url();
+    requests.push(url);
+    const [, z, x, y] = url.match(TERRARIUM_URL)!.map(Number);
+    await route.fulfill({
       status: 200,
-      contentType: 'application/json',
+      contentType: 'image/png',
       headers: { 'access-control-allow-origin': '*' },
-      body: JSON.stringify({ elevation: lats.map((lat, i) => elevationAt({ lat, lon: lons[i] })) }),
+      body: Buffer.from(await terrariumTile(z, x, y, elevationAt)),
     });
   });
   return requests;
@@ -322,7 +325,7 @@ test.describe('desktop', () => {
     const bar = page.getByRole('region', { name: 'Strongest signal' });
     await expect(bar).toContainText('clear line of sight');
     expect(requests.length).toBeGreaterThan(0);
-    expect(Math.max(...requests)).toBeLessThanOrEqual(100);
+    expect(new Set(requests).size).toBe(requests.length); // each tile once
 
     const fetched = requests.length;
     await bar.getByRole('button', { name: 'Aim antenna' }).click();

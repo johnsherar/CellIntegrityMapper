@@ -504,7 +504,7 @@ export function Compass(p: Props) {
                     </p>
                     <PathProfile link={link} rxLabel={`You +${settings.rxHeightM} m`} txLabel={`Tower +${txHeight} m`} />
                     <p class="hint">
-                      Terrain from a 90 m surface model at {formatFreq(freq)}: hills and large forests or city blocks show up, single
+                      Terrain from a bare-earth elevation model (about 60 m detail) at {formatFreq(freq)}: hills and ridges show up,
                       buildings and trees do not. Raise your antenna if the line of sight is blocked.
                     </p>
                   </>

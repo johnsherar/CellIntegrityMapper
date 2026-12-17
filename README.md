@@ -84,8 +84,8 @@ calls allows cross-origin requests from the browser.
     and aim the camera. The app switches between the two automatically.
   - Shows the true and magnetic bearing, so you can also aim with a hand-held compass.
   - Gives the elevation angle to set the antenna to, with a live tilt gauge.
-  - A terrain path profile checks line of sight and Fresnel-zone clearance using the
-    90 m Copernicus surface model from Open-Meteo.
+  - A terrain path profile checks line of sight and Fresnel-zone clearance using open
+    elevation tiles (about 60 m detail in the US).
   - Pick a specific antenna (band) on the tower to plan for.
   - To aim at something other than a tower, right-click or long-press the map (**Aim
     antenna at this point**), or use **Aim antenna here** on a mapped OpenStreetMap mast.
@@ -118,11 +118,16 @@ The figures the app shows are estimates. Check them on site before you rely on t
   loss from diffraction over hills and ridges with the Bullington method of ITU-R
   P.526 / P.1812, allowing for the earth's curvature (k = 4/3). Terrain can only weaken a signal, so the app checks
   towers strongest first and stops once no unchecked tower could beat the best checked
-  one: usually 8 towers, never more than 20. The elevation data is a 90 m surface model
-  (Copernicus GLO-90). Hills, ridges and large forests or city blocks show up in it;
-  single buildings and trees do not. The result depends on your antenna height (set it
-  under **Compass settings**); tower heights are rarely known and default to 30 m. If
-  the elevation service cannot be reached, the ranking leaves terrain out and says so.
+  one: usually 8 towers, never more than 20. The elevation data comes from
+  [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles), Mapzen's open
+  terrain dataset, read as zoom-11 "Terrarium" PNG tiles: about 60 m per pixel, made in
+  the US from the USGS's 10 m 3DEP model. The app decodes them itself, so there is no
+  elevation API, key or request quota; tiles are cached, and ranking the towers around
+  you usually takes a handful of them, about 100 KB each. It is a bare-earth model: hills and ridges
+  are in it, buildings and trees are not, and seas count as sea level. The result
+  depends on your antenna height (set it under **Compass settings**); tower heights are
+  rarely known and default to 30 m. If the tiles cannot be reached, the ranking leaves
+  terrain out and says so.
 - **Compass.** Phone magnetometers are easily thrown off by nearby metal, magnets, cars
   and the antenna itself. Calibrate (figure-eight motion), stand away from metal, then
   confirm against a known landmark or a hand-held compass.
@@ -244,7 +249,7 @@ Safari can ask for motion permission.
 |---|---|---|
 | [OpenCelliD](https://opencellid.org) | cell locations: daily country files, or the API | CC BY-SA 4.0; free key; the API has a daily request limit, and each file can be downloaded twice a day |
 | [OpenStreetMap](https://www.openstreetmap.org) (tiles, Nominatim, Overpass) | basemap, address search, masts | ODbL; [usage policies](https://operations.osmfoundation.org/policies/) |
-| [Open-Meteo Elevation API](https://open-meteo.com/en/docs/elevation-api) | terrain profiles | CC BY 4.0; Copernicus DEM GLO-90 |
+| [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles) | terrain profiles | open data; credit the sources ([list](https://github.com/tilezen/joerd/blob/master/docs/attribution.md)): in the US, USGS 3DEP |
 | [OpenTopoMap](https://opentopomap.org), [Esri World Imagery](https://www.esri.com), [CARTO](https://carto.com/basemaps) | alternative basemaps | per provider; credited on the map |
 | [WMM2025](https://www.ncei.noaa.gov/products/world-magnetic-model) via `geomagnetism` | magnetic declination | public domain |
 | [`mcc-mnc-list`](https://www.npmjs.com/package/mcc-mnc-list) | carrier names | MIT |

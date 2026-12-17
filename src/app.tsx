@@ -467,7 +467,14 @@ export function App() {
             <p>
               Data: <a href="https://opencellid.org" target="_blank" rel="noopener noreferrer">OpenCelliD</a> (CC BY-SA 4.0) ·{' '}
               <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> ·{' '}
-              <a href="https://open-meteo.com" target="_blank" rel="noopener noreferrer">Open-Meteo</a> elevation · WMM2025 declination.
+              <a href="https://registry.opendata.aws/terrain-tiles" target="_blank" rel="noopener noreferrer">
+                Terrain Tiles
+              </a>{' '}
+              (3DEP, SRTM and GMTED2010 data courtesy of the U.S. Geological Survey;{' '}
+              <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener noreferrer">
+                other sources
+              </a>
+              ) · WMM2025 declination.
             </p>
             <p>Coverage and signal figures are modeled estimates, not measurements.</p>
           </footer>
