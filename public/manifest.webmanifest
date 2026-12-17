@@ -1,0 +1,10 @@
+{
+  "name": "Cell Integrity Mapper",
+  "short_name": "Cell Mapper",
+  "description": "Cell towers, coverage and antenna aiming",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#1757ac",
+  "icons": [{ "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
