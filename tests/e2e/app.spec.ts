@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { fakeGetInArea } from '../fakes/opencellid';
 
 // Keep runs deterministic: the app is served locally and every third-party
 // request (map tiles, terrain, OSM masts, geocoding) is refused. The app must
@@ -318,6 +319,57 @@ test.describe('desktop', () => {
     await page.locator('.tower-panel').getByRole('button', { name: 'Aim antenna' }).click();
     const dialog = page.getByRole('dialog', { name: 'Antenna aiming compass' });
     await expect(dialog.locator('.link-status')).toContainText('Terrain blocks line of sight');
+  });
+  test('OpenCelliD: downloads only the chosen technologies and networks', async ({ page }) => {
+    const requests: URL[] = [];
+    await page.route(/^https:\/\/opencellid\.org\/cell\/getInArea\?/, (route) => {
+      const url = route.request().url();
+      requests.push(new URL(url));
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'access-control-allow-origin': '*' },
+        body: JSON.stringify(fakeGetInArea(url)),
+      });
+    });
+    await page.goto('/');
+    await page.getByRole('radio', { name: 'OpenCelliD' }).click();
+    await page.getByLabel('Search radius').selectOption('1');
+    const key = page.getByPlaceholder('pk.xxxxxxxx…');
+    await key.fill('test-key');
+    await key.press('Tab');
+
+    // Everything first: every network shows up, and none of the requests is filtered.
+    const status = page.locator('.source .status');
+    await expect(status).toContainText(/OpenCelliD: \d+ cells from 4 map squares/);
+    const carriers = page.locator('.carrier-list');
+    await expect(carriers).toContainText('T-Mobile');
+    await expect(carriers).toContainText('CDMA network (SID 410)');
+    expect(requests.length).toBeGreaterThan(0);
+    expect(requests.every((u) => !u.searchParams.has('radio') && !u.searchParams.has('mcc'))).toBe(true);
+
+    // Start from an empty cache so the filtered search has to ask the API.
+    await page.getByRole('button', { name: /Clear cached results/ }).click();
+    requests.length = 0;
+
+    const techs = page.getByRole('group', { name: 'Technologies' });
+    for (const t of ['2G', '3G', '5G']) await techs.getByRole('button', { name: t, exact: true }).click();
+    const nets = page.getByRole('group', { name: 'Networks' });
+    await nets.getByRole('button', { name: 'AT&T', exact: true }).click();
+    await nets.getByRole('button', { name: 'Verizon', exact: true }).click();
+    await expect(nets.getByRole('button', { name: 'All networks' })).toHaveAttribute('aria-pressed', 'false');
+    await expect(techs.getByRole('button', { name: 'LTE', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+    await expect(status).toContainText('(LTE · AT&T, Verizon)');
+    expect(requests.length).toBeGreaterThan(0);
+    expect(requests.every((u) => u.searchParams.get('radio') === 'LTE')).toBe(true);
+    const codes = new Set(requests.filter((u) => u.searchParams.has('mcc')).map((u) => `${u.searchParams.get('mcc')}-${u.searchParams.get('mnc')}`));
+    expect(codes.has('310-410') && codes.has('311-480')).toBe(true);
+    await expect(carriers).not.toContainText('T-Mobile');
+    await expect(carriers).toContainText('AT&T');
+    await expect(carriers).toContainText('Verizon');
+    // Other networks stay on offer for the next search.
+    await expect(nets.getByRole('button', { name: 'T-Mobile', exact: true })).toHaveAttribute('aria-pressed', 'false');
   });
 });
 

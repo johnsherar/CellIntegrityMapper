@@ -61,11 +61,13 @@ export function Chip(props: {
   count?: number;
   title?: string;
   dashed?: boolean;
+  /** Off, but not crossed out: an option that is neither chosen nor excluded. */
+  neutral?: boolean;
 }) {
   return (
     <button
       type="button"
-      class={`chip ${props.on ? 'on' : ''}`}
+      class={`chip ${props.on ? 'on' : props.neutral ? 'neutral' : ''}`}
       aria-pressed={props.on}
       onClick={props.onClick}
       title={props.title}

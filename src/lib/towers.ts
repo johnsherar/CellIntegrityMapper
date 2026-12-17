@@ -1,7 +1,7 @@
 import type { Cell, LatLon, SourceId, Tech, Tower } from '../types';
 import { decodeCellId } from './cellid';
 import { bearingDeg, distanceM } from './geo';
-import { carrierFor } from './operators';
+import { measuredCarrier } from './operators';
 import { estimateRangeM } from './propagation';
 import { resolveBand } from './bands';
 
@@ -61,7 +61,7 @@ export function groupMeasuredCells(input: MeasuredCell[], source: SourceId): Tow
   const sites: Site[] = [];
   for (const [key, list] of groups) {
     const center = list.length > 1 ? meanPosition(list) : { lat: list[0].lat, lon: list[0].lon };
-    const { carrier, carrierKey } = carrierFor(list[0].mcc, list[0].mnc);
+    const { carrier, carrierKey } = measuredCarrier(list[0].tech, list[0].mcc, list[0].mnc);
     const offsets = list.map((c) => distanceM(center, c));
     const accuracyM =
       list.length > 1

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { Filters, LatLon, Observer, Settings, Structure, Target, Tower } from './types';
-import { applyFilters, computeFacets, filtersActive } from './lib/filters';
+import type { CarrierRef, Filters, Generation, LatLon, Observer, Settings, Structure, Target, Tower } from './types';
+import { ALL_GENERATIONS, applyFilters, computeFacets, filtersActive } from './lib/filters';
 import { carrierSlots } from './lib/colors';
 import { distanceM, formatLatLon } from './lib/geo';
 import { rankTowers } from './lib/ranking';
@@ -46,6 +46,16 @@ function towerLabel(t: Tower): string {
   return t.name ?? carriers.join(' · ');
 }
 
+/** `value`, updated only once it has stopped changing for `ms`. */
+function useDebounced<T>(value: T, ms: number): T {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const id = setTimeout(() => setV(value), ms);
+    return () => clearTimeout(id);
+  }, [value, ms]);
+  return v;
+}
+
 export function App() {
   const hash = useMemo(readHash, []);
   const [settings, setSettings] = useState<Settings>(loadSettings);
@@ -61,6 +71,7 @@ export function App() {
   const [locating, setLocating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notes, setNotes] = useState<string[]>([]);
+  const [nearbyCarriers, setNearbyCarriers] = useState<CarrierRef[]>([]);
   const [mapCenter, setMapCenter] = useState<LatLon>(initialView);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [movingId, setMovingId] = useState<string | null>(null);
@@ -84,6 +95,8 @@ export function App() {
   const patchSettings = useCallback((patch: Partial<Settings>) => setSettings((s) => ({ ...s, ...patch })), []);
 
   // ---- loading ------------------------------------------------------------------
+  // What to download from OpenCelliD; applied after a pause so a few quick taps cost one reload.
+  const downloadOnly = useDebounced(JSON.stringify([settings.opencellidGenerations, settings.opencellidCarriers]), 800);
   const load = useCallback(
     async (center: LatLon) => {
       abortRef.current?.abort();
@@ -100,17 +113,17 @@ export function App() {
           setNotes(r.notes);
         } else if (settings.source === 'opencellid') {
           setLoading('Loading cells from OpenCelliD…');
-          const r = await loadOpenCellId(
-            center,
-            radiusM,
-            settings.opencellidKey,
-            settings.opencellidBudget,
-            (pr) => !ac.signal.aborted && setLoading(`Loading OpenCelliD… ${pr.cells} cells (${pr.requests} requests, ${pr.cached} from cache)`),
-            ac.signal,
-          );
+          const [generations, carriers] = JSON.parse(downloadOnly) as [Generation[], CarrierRef[] | null];
+          const r = await loadOpenCellId(center, radiusM, settings.opencellidKey, settings.opencellidBudget, {
+            filter: { generations: generations.length < ALL_GENERATIONS.length ? generations : null, carriers },
+            onProgress: (pr) =>
+              !ac.signal.aborted && setLoading(`Loading OpenCelliD… ${pr.cells} cells (${pr.requests} requests, ${pr.cached} from cache)`),
+            signal: ac.signal,
+          });
           if (ac.signal.aborted) return;
           setRawTowers(r.towers);
           setNotes(r.notes);
+          setNearbyCarriers(r.nearbyCarriers ?? []);
         } else {
           setRawTowers(csv?.towers ?? []);
           setNotes(csv ? csv.notes : ['Choose a CSV file to import towers.']);
@@ -131,7 +144,7 @@ export function App() {
           });
       } else setStructures([]);
     },
-    [settings.source, settings.radiusKm, settings.opencellidKey, settings.opencellidBudget, settings.showStructures, csv],
+    [settings.source, settings.radiusKm, settings.opencellidKey, settings.opencellidBudget, downloadOnly, settings.showStructures, csv],
   );
 
   // Reload when the data settings change (at the last loaded centre).
@@ -327,6 +340,7 @@ export function App() {
               loading={loading}
               error={error}
               notes={notes}
+              nearbyCarriers={nearbyCarriers}
               csvName={csv?.name ?? null}
               onImport={importFile}
               onReload={() => load(mapApi.current?.getCenter() ?? observer)}

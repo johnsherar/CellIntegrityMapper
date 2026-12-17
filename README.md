@@ -21,7 +21,15 @@ cross-origin requests from the browser.
     The map shows a "DEMO DATA" badge whenever this source is active.
   - **OpenCelliD**: real, crowd-sourced cell data. You need a free API key from
     [opencellid.org](https://opencellid.org). The key stays in your browser's storage and
-    is sent only to OpenCelliD.
+    is sent only to OpenCelliD. Each request returns at most 50 cells, for a box of at
+    most 4 km², and a free key gets 1,000 requests a day. **Download only** makes them
+    count: pick technologies (2G, 3G, LTE, 5G) and networks, and the app asks for nothing
+    else. Each map square first gets one request per technology, which is all a quiet
+    square needs; busy squares then get one series of requests per network code of the
+    chosen carriers. Pages are cached for a week, and a square already downloaded in
+    full answers a narrower choice without new requests. CDMA records (the old Verizon
+    and Sprint 3G networks) carry a system ID instead of a network code, so they appear
+    as "CDMA network (SID n)" and are skipped when you choose networks.
   - **CSV import**: OpenCelliD bulk downloads (`cell_towers.csv`, per-MCC files, `.gz`
     included), or your own surveyed table (see [CSV import](#csv-import)).
   - **OSM masts** (optional overlay): mapped communication towers and masts from

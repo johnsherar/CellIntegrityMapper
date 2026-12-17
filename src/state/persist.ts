@@ -8,6 +8,8 @@ export const DEFAULT_SETTINGS: Settings = {
   radiusKm: 3,
   opencellidKey: '',
   opencellidBudget: 40,
+  opencellidGenerations: ['2G', '3G', '4G', '5G'],
+  opencellidCarriers: null,
   showStructures: false,
   coverage: 'sectors',
   coverageSelectedOnly: false,

@@ -1,7 +1,9 @@
 import { useState } from 'preact/hooks';
-import type { Settings, SourceId } from '../types';
+import type { CarrierRef, Generation, Settings, SourceId } from '../types';
 import { clearOpenCellIdCache } from '../providers/opencellid';
-import { Field, Icon, NumberInput, Segmented } from './ui';
+import { ALL_GENERATIONS } from '../lib/filters';
+import { GENERATION_LABEL } from '../lib/bands';
+import { Chip, Field, Icon, NumberInput, Segmented } from './ui';
 
 interface Props {
   settings: Settings;
@@ -9,10 +11,15 @@ interface Props {
   loading: string | null;
   error: string | null;
   notes: string[];
+  /** Carriers seen around the last OpenCelliD search, most cells first. */
+  nearbyCarriers: CarrierRef[];
   csvName: string | null;
   onImport(file: File, radiusKm: number): void;
   onReload(): void;
 }
+
+/** Network chips shown before "More networks". */
+const NETWORK_CHIPS = 8;
 
 const SOURCES: { value: SourceId; label: string; title: string }[] = [
   { value: 'demo', label: 'Demo', title: 'Simulated towers — works offline, no key needed' },
@@ -25,6 +32,27 @@ export function SourcePanel(props: Props) {
   const [showKey, setShowKey] = useState(false);
   const [csvRadius, setCsvRadius] = useState(25);
   const [cleared, setCleared] = useState<number | null>(null);
+  const [allNetworks, setAllNetworks] = useState(false);
+
+  const gens = s.opencellidGenerations;
+  const chosen = s.opencellidCarriers;
+  const toggleGen = (g: Generation) => {
+    const on = gens.includes(g);
+    if (on && gens.length === 1) return; // keep at least one
+    const next = on ? gens.filter((x) => x !== g) : [...gens, g];
+    onChange({ opencellidGenerations: ALL_GENERATIONS.filter((x) => next.includes(x)) });
+  };
+  // From "All networks", a tap keeps only that network; later taps add or remove one, and
+  // removing the last goes back to all.
+  const toggleCarrier = (c: CarrierRef) => {
+    if (!chosen) return onChange({ opencellidCarriers: [c] });
+    const next = chosen.some((x) => x.key === c.key) ? chosen.filter((x) => x.key !== c.key) : [...chosen, c];
+    onChange({ opencellidCarriers: next.length ? next : null });
+  };
+  // Chosen networks first (so they stay put between searches), then the others seen nearby.
+  const isChosen = (c: CarrierRef) => !!chosen?.some((x) => x.key === c.key);
+  const networks = [...(chosen ?? []), ...props.nearbyCarriers.filter((c) => !isChosen(c))];
+  const shownNetworks = allNetworks ? networks : networks.filter((c, i) => i < NETWORK_CHIPS || isChosen(c));
 
   return (
     <div class="source">
@@ -74,6 +102,52 @@ export function SourcePanel(props: Props) {
               </button>
             </span>
           </Field>
+          <div class="download-only">
+            <p class="field-label">Download only</p>
+            <p class="hint">
+              OpenCelliD sends at most 50 cells per request, so skipping what you don't need leaves room for what you do.
+            </p>
+            <div class="field" role="group" aria-labelledby="dl-techs">
+              <span class="sub-label" id="dl-techs">
+                Technologies
+              </span>
+              <div class="chips">
+                {ALL_GENERATIONS.map((g) => (
+                  <Chip on={gens.includes(g)} onClick={() => toggleGen(g)}>
+                    {GENERATION_LABEL[g]}
+                  </Chip>
+                ))}
+              </div>
+            </div>
+            <div class="field" role="group" aria-labelledby="dl-networks">
+              <span class="sub-label" id="dl-networks">
+                Networks
+              </span>
+              <div class="chips">
+                <Chip on={chosen === null} onClick={() => onChange({ opencellidCarriers: null })}>
+                  All networks
+                </Chip>
+                {shownNetworks.map((c) => (
+                  <Chip on={isChosen(c)} neutral={chosen === null} onClick={() => toggleCarrier(c)}>
+                    {c.label}
+                  </Chip>
+                ))}
+                {shownNetworks.length < networks.length && (
+                  <button type="button" class="btn small ghost" onClick={() => setAllNetworks(true)}>
+                    More networks ({networks.length - shownNetworks.length})
+                  </button>
+                )}
+              </div>
+              <span class="hint">
+                {chosen
+                  ? 'Tap more networks to add them, or All networks to download everything again.'
+                  : networks.length
+                    ? 'Tap a network to download only that one, then tap others to add them.'
+                    : 'Networks found around the map appear here after a search.'}
+                {chosen && gens.includes('3G') && ' CDMA 3G cells are skipped, as they cannot be matched to a network.'}
+              </span>
+            </div>
+          </div>
           <Field label="Max requests per search" hint="The free tier allows 1,000 requests a day; results are cached for 7 days.">
             <NumberInput value={s.opencellidBudget} min={1} max={500} onChange={(v) => onChange({ opencellidBudget: Math.round(v) })} />
           </Field>

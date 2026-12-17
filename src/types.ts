@@ -124,6 +124,10 @@ export interface Settings {
   opencellidKey: string;
   /** Max API requests per OpenCelliD search (the free tier allows 1,000 per day). */
   opencellidBudget: number;
+  /** Technologies to download from OpenCelliD; skipping the rest saves requests. */
+  opencellidGenerations: Generation[];
+  /** Networks to download from OpenCelliD; null = every network. */
+  opencellidCarriers: CarrierRef[] | null;
   showStructures: boolean;
   coverage: CoverageMode;
   /** Draw coverage only for the selected tower. */
@@ -147,4 +151,12 @@ export interface LoadResult {
   towers: Tower[];
   /** Human-readable notes, e.g. "partial results: request budget reached". */
   notes: string[];
+  /** Carriers seen around the search, including ones a download filter skipped (most cells first). */
+  nearbyCarriers?: CarrierRef[];
+}
+
+/** A carrier brand: `key` from carrierKeyFor, `label` for display. */
+export interface CarrierRef {
+  key: string;
+  label: string;
 }
