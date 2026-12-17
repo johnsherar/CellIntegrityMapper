@@ -10,6 +10,8 @@ interface Props {
   darkMap: boolean;
   carriers: Facet[];
   slots: Map<string, number>;
+  /** Coverage is drawn only for this many towers nearest you (0 = all). */
+  coverageLimit?: number;
 }
 
 const GENS: Generation[] = ['4G', '5G', '3G', '2G'];
@@ -50,6 +52,9 @@ export function Legend(p: Props) {
               </svg>
               estimated direction or position
             </p>
+          )}
+          {p.coverage === 'sectors' && !!p.coverageLimit && (
+            <p class="legend-note">Coverage shown for the {p.coverageLimit.toLocaleString()} towers nearest you</p>
           )}
           {p.coverage === 'heatmap' && (
             <div class="heat-scale">

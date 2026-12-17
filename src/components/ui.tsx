@@ -134,17 +134,23 @@ export function NumberInput(props: {
   suffix?: string;
 } & Omit<JSX.HTMLAttributes<HTMLInputElement>, 'onChange' | 'value'>) {
   const { value, onChange, suffix, ...rest } = props;
+  // What is being typed, until it is saved (Enter, the arrows or leaving the box). Other
+  // updates re-render the panel meanwhile and must not put the saved value back.
+  const [draft, setDraft] = useState<string | null>(null);
   return (
     <span class="num-input">
       <input
         type="number"
         inputMode="decimal"
-        value={value}
         {...rest}
+        value={draft ?? value}
+        onInput={(e) => setDraft((e.target as HTMLInputElement).value)}
         onChange={(e) => {
-          const v = Number((e.target as HTMLInputElement).value);
-          if (Number.isFinite(v)) onChange(v);
+          const raw = (e.target as HTMLInputElement).value;
+          setDraft(null);
+          if (raw.trim() !== '' && Number.isFinite(Number(raw))) onChange(Number(raw));
         }}
+        onBlur={() => setDraft(null)}
       />
       {suffix && <span class="suffix">{suffix}</span>}
     </span>

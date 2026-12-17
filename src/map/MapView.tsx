@@ -72,6 +72,8 @@ export const isDarkBasemap = (b: Basemap) => b === 'satellite' || b === 'dark';
 
 /** Above this many towers, markers switch to lightweight canvas dots. */
 const DOT_THRESHOLD = 700;
+/** Above this many towers, coverage is drawn only for the ones nearest the observer (it gets slow and unreadable). */
+export const COVERAGE_LIMIT = 1500;
 
 export function MapView(props: Props) {
   const el = useRef<HTMLDivElement>(null);
@@ -193,13 +195,16 @@ export function MapView(props: Props) {
   useEffect(() => {
     const m = map.current;
     if (!m) return;
-    if (source === 'opencellid') m.attributionControl.addAttribution(OCID_ATTRIBUTION);
+    if (source === 'opencellid' || source === 'daily') m.attributionControl.addAttribution(OCID_ATTRIBUTION);
     return () => {
       m.attributionControl.removeAttribution(OCID_ATTRIBUTION);
     };
   }, [source]);
 
   // ---- coverage sectors ---------------------------------------------------------
+  // With very many towers only the nearest get coverage, so moving the observer redraws it.
+  const coverageOrigin =
+    props.towers.length > COVERAGE_LIMIT ? `${props.observer.lat.toFixed(3)},${props.observer.lon.toFixed(3)}` : '';
   useEffect(() => {
     const l = layers.current;
     if (!l) return;
@@ -208,7 +213,16 @@ export function MapView(props: Props) {
     type Shape = { pts?: [number, number][]; center?: LatLon; r: number; color: string; dashed: boolean; sel: boolean; fill: boolean };
     const shapes: Shape[] = [];
     const anySelected = props.towers.some((t) => t.id === props.selectedId);
-    for (const t of props.towers) {
+    let drawn = props.towers;
+    if (!coverageSelectedOnly && drawn.length > COVERAGE_LIMIT) {
+      const o = props.observer;
+      const k = Math.cos((o.lat * Math.PI) / 180) ** 2;
+      const d2 = (t: LatLon) => (t.lat - o.lat) ** 2 + k * (t.lon - o.lon) ** 2;
+      drawn = [...drawn].sort((a, b) => d2(a) - d2(b)).slice(0, COVERAGE_LIMIT);
+      const sel = props.towers.find((t) => t.id === props.selectedId);
+      if (sel && !drawn.includes(sel)) drawn.push(sel);
+    }
+    for (const t of drawn) {
       const sel = t.id === props.selectedId;
       if (coverageSelectedOnly && !sel) continue;
       // Group by direction and colour. Only the farthest-reaching footprint of each group is
@@ -256,7 +270,7 @@ export function MapView(props: Props) {
       if (s.pts) L.polygon(s.pts, style).addTo(l.coverage);
       else if (s.center) L.circle([s.center.lat, s.center.lon], { ...style, radius: s.r }).addTo(l.coverage);
     }
-  }, [props.towers, props.selectedId, coverage, coverageSelectedOnly, colorBy, props.slots, darkMap]);
+  }, [props.towers, props.selectedId, coverage, coverageSelectedOnly, colorBy, props.slots, darkMap, coverageOrigin]);
 
   // ---- modeled-signal heatmap ---------------------------------------------------
   useEffect(() => {

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { decodeCellId } from '../../src/lib/cellid';
 import { bearingDeg, destination, distanceM } from '../../src/lib/geo';
-import { groupMeasuredCells, type MeasuredCell } from '../../src/lib/towers';
+import { groupMeasuredCells, mergeSites, type MeasuredCell, type Site } from '../../src/lib/towers';
+import type { Cell } from '../../src/types';
 import { carrierName } from '../../src/lib/operators';
 
 describe('decodeCellId', () => {
@@ -77,5 +78,69 @@ describe('groupMeasuredCells', () => {
     for (const c of t.cells) {
       expect(Math.round(bearingDeg(t, c.measuredAt!)) % 360).toBe(c.azimuth);
     }
+  });
+});
+
+const DENVER_C = { lat: 39.7392, lon: -104.9903 };
+
+describe('mergeSites', () => {
+  /** Deterministic pseudo-random numbers. */
+  function rng(seed: number) {
+    return () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /** Clusters of sites (several carriers, some within merging distance) around `center`. */
+  function sites(center: { lat: number; lon: number }, seed: number): Site[] {
+    const rnd = rng(seed);
+    const out: Site[] = [];
+    for (let k = 0; k < 400; k++) {
+      const hub = destination(center, rnd() * 360, rnd() * 20_000);
+      for (let j = 0; j < 1 + Math.floor(rnd() * 4); j++) {
+        const p = destination(hub, rnd() * 360, rnd() * 260);
+        const carrierKey = ['att', 'verizon', 'tmobile'][Math.floor(rnd() * 3)];
+        const n = 1 + Math.floor(rnd() * 3);
+        const cells: Cell[] = Array.from({ length: n }, (_, i) => ({
+          id: `c${k}-${j}-${i}`,
+          towerId: '',
+          tech: 'LTE',
+          mcc: 310,
+          mnc: 410,
+          carrier: carrierKey,
+          carrierKey,
+          rangeM: 1000,
+        }));
+        out.push({ key: `s${k}-${j}`, carrierKey, lat: p.lat, lon: p.lon, cells, accuracyM: 100 + rnd() * 400 });
+      }
+    }
+    return out;
+  }
+
+  it('finds the same towers with the grid index as with a full scan', () => {
+    // Mid-latitudes, the 47.6° band where one grid column is just enough, and the far north.
+    for (const [i, center] of [DENVER_C, { lat: 47.58, lon: -122.3 }, { lat: 64.84, lon: -147.72 }, { lat: -33.87, lon: 151.21 }].entries()) {
+      const input = sites(center, i + 1);
+      const fast = mergeSites(structuredClone(input), 'opencellid');
+      const slow = mergeSites(structuredClone(input), 'opencellid', false);
+      expect(fast.length).toBeLessThan(input.length); // some sites did merge
+      expect(fast).toEqual(slow);
+    }
+  });
+
+  it('groups a large area quickly', () => {
+    const cells: MeasuredCell[] = [];
+    const rnd = rng(7);
+    for (let s = 0; s < 20_000; s++) {
+      const at = destination(DENVER_C, rnd() * 360, rnd() * 50_000);
+      for (let c = 1; c <= 3; c++) cells.push({ tech: 'LTE', mcc: 310, mnc: [410, 260][s % 2], area: 1, cid: s * 256 + c, ...destination(at, c * 120, 300) });
+    }
+    const t0 = performance.now();
+    const towers = groupMeasuredCells(cells, 'opencellid');
+    expect(towers.length).toBeGreaterThan(15_000);
+    expect(performance.now() - t0).toBeLessThan(5000);
   });
 });

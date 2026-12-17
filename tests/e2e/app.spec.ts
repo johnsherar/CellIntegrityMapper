@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { fakeGetInArea } from '../fakes/opencellid';
+import { dailyFixture, dailySite, type DailyFixture } from '../fakes/daily';
+import { destination } from '../../src/lib/geo';
 
 // Keep runs deterministic: the app is served locally and every third-party
 // request (map tiles, terrain, OSM masts, geocoding) is refused. The app must
@@ -53,6 +55,20 @@ async function strongestInBar(page: Page) {
   const [, distText, bearingText, deg] = m!;
   const distMeters = distText.endsWith('km') ? parseFloat(distText) * 1000 : parseFloat(distText);
   return { name: title, distText, bearingText, distM: distMeters, bearing: Number(deg) };
+}
+
+/** Serves this site's daily files from `fx`; returns the tiles the app asked for. */
+async function serveDaily(page: Page, fx: DailyFixture) {
+  const tiles: string[] = [];
+  await page.route(/\/ocid\//, (route) => {
+    const path = new URL(route.request().url()).pathname.replace(/^.*\/ocid\//, '');
+    if (path === 'manifest.json') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fx.manifest) });
+    if (path.startsWith('t/')) tiles.push(path);
+    const text = fx.files.get(path);
+    // Plain text: the app reads tiles whether or not the server sends them gzip-encoded.
+    return text === undefined ? route.fulfill({ status: 404, body: 'Not found' }) : route.fulfill({ status: 200, contentType: 'text/csv', body: text });
+  });
+  return tiles;
 }
 
 async function towerSummary(page: Page) {
@@ -395,6 +411,78 @@ test.describe('desktop', () => {
     await expect(carriers).toContainText('Verizon');
     // Other networks stay on offer for the next search.
     await expect(nets.getByRole('button', { name: 'T-Mobile', exact: true })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  test('a half-typed API key survives the panel updating', async ({ page }) => {
+    // Hold back the check for daily files, so the app re-renders while the key is being typed.
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    await page.route(/\/ocid\//, async (route) => {
+      await held;
+      await route.fulfill({ status: 404, body: 'Not found' });
+    });
+    await page.goto('/');
+    await page.getByRole('radio', { name: 'OpenCelliD' }).click();
+    const key = page.getByPlaceholder('pk.xxxxxxxx…');
+    await key.fill('test-key');
+    release();
+    await expect(page.locator('.source .status')).toContainText('Add your free OpenCelliD API key');
+    await expect(key).toHaveValue('test-key');
+    await key.press('Tab');
+    const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem('cim:v1:settings') ?? '{}').opencellidKey);
+    await expect.poll(saved).toBe('test-key');
+  });
+
+  test.describe('daily files', () => {
+    // The panel shows dates in the browser's locale and time zone.
+    test.use({ locale: 'en-US', timezoneId: 'America/Denver' });
+
+    test('a first visit starts on them, and the search widens when no tower passes the filters', async ({ page }) => {
+      const errors: string[] = [];
+      page.on('pageerror', (e) => errors.push(e.message));
+      // AT&T 3 km away; Verizon only 40 km north.
+      const fx = dailyFixture([...dailySite(destination(OBS, 45, 3000), 310, 410, 1001), ...dailySite(destination(OBS, 0, 40_000), 311, 480, 2002)]);
+      const tiles = await serveDaily(page, fx);
+      await page.goto(`/#14/${OBS.lat}/${OBS.lon}`);
+
+      await expect(page.getByRole('radio', { name: 'Daily files' })).toHaveAttribute('aria-checked', 'true');
+      await expect(page.locator('.demo-badge')).toHaveCount(0);
+      const source = page.locator('.source');
+      await expect(source).toContainText("OpenCelliD's country files for the United States, downloaded Dec 17, 2026");
+      const status = page.locator('.source .status');
+      await expect(status).toContainText('Daily OpenCelliD files from Dec 17, 2026: 3 cells → 1 tower within 12 km.');
+      expect(await towerSummary(page)).toMatchObject({ shown: 1, total: 1, antennas: 3 });
+      expect(tiles).toEqual(['t/159/-420.csv.gz']);
+
+      // Only Verizon wanted: nothing within 12 km, so the search widens until it finds one.
+      const carriers = page.locator('.carrier-list');
+      await carriers.locator('li', { hasText: 'AT&T' }).getByRole('checkbox').uncheck();
+      await expect(status).toContainText('No towers matched your filters within 12 km, so the search widened to 50 km.');
+      await expect(status).toContainText('6 cells → 2 towers within 50 km.');
+      await expect(carriers).toContainText('Verizon');
+      expect(await towerSummary(page)).toMatchObject({ shown: 1, total: 2 });
+      await expect(page.locator('.tower-row')).toHaveCount(1);
+      await expect(page.locator('.tower-row')).toContainText('Verizon');
+      // The tile already loaded is reused.
+      expect(tiles).toEqual(['t/159/-420.csv.gz', 't/160/-420.csv.gz']);
+
+      // Without widening, the search keeps to the chosen radius and says so.
+      await page.getByRole('checkbox', { name: /Search wider when nothing matches/ }).uncheck();
+      await expect(status).toContainText('No towers match your filters within 12 km.');
+      expect(await towerSummary(page)).toMatchObject({ shown: 0, total: 1 });
+      expect(errors).toEqual([]);
+    });
+
+    test('without them, a first visit stays on the demo and choosing them explains why', async ({ page }) => {
+      await page.route(/\/ocid\//, (route) => route.fulfill({ status: 404, body: 'Not found' }));
+      await page.goto('/');
+      await expect(page.locator('.demo-badge')).toContainText('DEMO DATA');
+      await expect(page.getByRole('radio', { name: 'Demo' })).toHaveAttribute('aria-checked', 'true');
+
+      await page.getByRole('radio', { name: 'Daily files' }).click();
+      await expect(page.locator('.source .error')).toContainText('This site has no daily files yet.');
+      await expect(page.locator('.source .error')).toContainText('OPENCELLID_KEY');
+    });
   });
 });
 

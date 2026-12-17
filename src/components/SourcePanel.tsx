@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks';
 import type { CarrierRef, Generation, Settings, SourceId } from '../types';
 import { clearOpenCellIdCache } from '../providers/opencellid';
+import { DAILY_RADII_KM, dataDate, WIDEN_STEPS_KM, type DailyStatus } from '../providers/daily';
 import { ALL_GENERATIONS } from '../lib/filters';
 import { GENERATION_LABEL } from '../lib/bands';
 import { Chip, Field, Icon, NumberInput, Segmented } from './ui';
@@ -14,6 +15,8 @@ interface Props {
   /** Carriers seen around the last OpenCelliD search, most cells first. */
   nearbyCarriers: CarrierRef[];
   csvName: string | null;
+  /** Whether this site has daily files, and what they hold. */
+  daily: DailyStatus;
   onImport(file: File, radiusKm: number): void;
   onReload(): void;
 }
@@ -22,18 +25,55 @@ interface Props {
 const NETWORK_CHIPS = 8;
 
 const SOURCES: { value: SourceId; label: string; title: string }[] = [
-  { value: 'demo', label: 'Demo', title: 'Simulated towers — works offline, no key needed' },
-  { value: 'opencellid', label: 'OpenCelliD', title: 'Real crowd-sourced cell data (free API key)' },
+  { value: 'daily', label: 'Daily files', title: 'OpenCelliD country files, refreshed daily on this site: no key, no request limits' },
+  { value: 'opencellid', label: 'OpenCelliD API', title: 'Ask OpenCelliD directly with your free API key (1,000 requests a day)' },
   { value: 'csv', label: 'Import CSV', title: 'Load your own or downloaded tower data' },
+  { value: 'demo', label: 'Demo', title: 'Simulated towers: works offline, no key needed' },
 ];
+
+/** Radii for the OpenCelliD API (each square costs requests) and demo data, km. */
+const API_RADII_KM = [1, 2, 3, 5, 8, 12];
+/** Daily files older than this suggest the daily job has stopped. */
+const STALE_DAYS = 3;
+
+const listKm = (ks: number[]) => (ks.length > 1 ? `${ks.slice(0, -1).join(', ')}, then ${ks.at(-1)}` : String(ks[0]));
+
+function DailyNote({ daily }: { daily: DailyStatus }) {
+  if (daily.state === 'checking') return <p class="note">Checking this site for daily files…</p>;
+  if (daily.state === 'ready' && daily.manifest) {
+    const m = daily.manifest;
+    const when = new Date(dataDate(m));
+    const days = Math.floor((Date.now() - when.getTime()) / 86_400_000);
+    return (
+      <>
+        <p class="note">
+          OpenCelliD's country files{m.label ? ` for ${m.label}` : ''}, downloaded{' '}
+          {when.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })} by this site's daily job: no key
+          and no request limits. {m.cells.toLocaleString()} cells; cells not seen for 18 months are left out.
+        </p>
+        {days > STALE_DAYS && (
+          <p class="note warn">
+            These files are {days} days old, so the daily job may have stopped. GitHub pauses scheduled jobs after 60 days without
+            changes to the repository; re-enable it on the repository's Actions tab.
+          </p>
+        )}
+      </>
+    );
+  }
+  // Missing or unreachable files: the search fails, and its error below says why.
+  return null;
+}
 
 export function SourcePanel(props: Props) {
   const { settings: s, onChange } = props;
   const [showKey, setShowKey] = useState(false);
+  // The key as typed, until it is saved on leaving the box (see NumberInput).
+  const [keyDraft, setKeyDraft] = useState<string | null>(null);
   const [csvRadius, setCsvRadius] = useState(25);
   const [cleared, setCleared] = useState<number | null>(null);
   const [allNetworks, setAllNetworks] = useState(false);
 
+  const widenSteps = WIDEN_STEPS_KM.filter((k) => k > s.dailyRadiusKm);
   const gens = s.opencellidGenerations;
   const chosen = s.opencellidCarriers;
   const toggleGen = (g: Generation) => {
@@ -58,10 +98,32 @@ export function SourcePanel(props: Props) {
     <div class="source">
       <Segmented label="Data source" value={s.source} options={SOURCES} onChange={(v) => onChange({ source: v })} />
 
-      {s.source !== 'csv' && (
+      {s.source === 'daily' && (
+        <>
+          <Field label="Search radius">
+            <select value={s.dailyRadiusKm} onChange={(e) => onChange({ dailyRadiusKm: Number((e.target as HTMLSelectElement).value) })}>
+              {DAILY_RADII_KM.map((r) => (
+                <option value={r}>{r} km</option>
+              ))}
+            </select>
+          </Field>
+          {widenSteps.length > 0 && (
+            <label class="check">
+              <input type="checkbox" checked={s.autoWiden} onChange={(e) => onChange({ autoWiden: (e.target as HTMLInputElement).checked })} />
+              <span>
+                Search wider when nothing matches
+                <span class="hint block">If no tower passes your filters, the search widens to {listKm(widenSteps)} km.</span>
+              </span>
+            </label>
+          )}
+          <DailyNote daily={props.daily} />
+        </>
+      )}
+
+      {(s.source === 'opencellid' || s.source === 'demo') && (
         <Field label="Search radius">
           <select value={s.radiusKm} onChange={(e) => onChange({ radiusKm: Number((e.target as HTMLSelectElement).value) })}>
-            {[1, 2, 3, 5, 8, 12].map((r) => (
+            {API_RADII_KM.map((r) => (
               <option value={r}>{r} km</option>
             ))}
           </select>
@@ -70,12 +132,21 @@ export function SourcePanel(props: Props) {
 
       {s.source === 'demo' && (
         <p class="note">
-          Simulated towers with fictional carriers, so you can try every feature. Switch to OpenCelliD for real towers.
+          Simulated towers with fictional carriers, so you can try every feature. Switch to Daily files or the OpenCelliD API for
+          real towers.
         </p>
       )}
 
       {s.source === 'opencellid' && (
         <>
+          {props.daily.state === 'ready' && (
+            <p class="note">
+              This site's daily files have the same data with no key and no request limits.{' '}
+              <button type="button" class="btn small" onClick={() => onChange({ source: 'daily' })}>
+                Use daily files
+              </button>
+            </p>
+          )}
           <Field
             label="OpenCelliD API key"
             hint={
@@ -91,11 +162,16 @@ export function SourcePanel(props: Props) {
             <span class="row gap-s">
               <input
                 type={showKey ? 'text' : 'password'}
-                value={s.opencellidKey}
+                value={keyDraft ?? s.opencellidKey}
                 autoComplete="off"
                 spellcheck={false}
                 placeholder="pk.xxxxxxxx…"
-                onChange={(e) => onChange({ opencellidKey: (e.target as HTMLInputElement).value.trim() })}
+                onInput={(e) => setKeyDraft((e.target as HTMLInputElement).value)}
+                onChange={(e) => {
+                  setKeyDraft(null);
+                  onChange({ opencellidKey: (e.target as HTMLInputElement).value.trim() });
+                }}
+                onBlur={() => setKeyDraft(null)}
               />
               <button type="button" class="btn small" onClick={() => setShowKey(!showKey)}>
                 {showKey ? 'Hide' : 'Show'}

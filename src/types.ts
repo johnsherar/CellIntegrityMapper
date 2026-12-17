@@ -4,7 +4,8 @@ export type Tech = 'GSM' | 'CDMA' | 'UMTS' | 'LTE' | 'NR';
 /** Technology generation used by the filters ("2G", "3G", "LTE", "5G"). */
 export type Generation = '2G' | '3G' | '4G' | '5G';
 
-export type SourceId = 'demo' | 'opencellid' | 'csv';
+/** Where towers come from: `daily` is OpenCelliD's country files, refreshed daily on this site. */
+export type SourceId = 'daily' | 'opencellid' | 'csv' | 'demo';
 
 export interface LatLon {
   lat: number;
@@ -120,7 +121,12 @@ export interface Filters {
 
 export interface Settings {
   source: SourceId;
+  /** Search radius for the OpenCelliD API and demo data, km. */
   radiusKm: number;
+  /** Search radius for the daily files, km. */
+  dailyRadiusKm: number;
+  /** Daily files: widen the search (25, 50, 100 km) when no tower passes the filters. */
+  autoWiden: boolean;
   opencellidKey: string;
   /** Max API requests per OpenCelliD search (the free tier allows 1,000 per day). */
   opencellidBudget: number;

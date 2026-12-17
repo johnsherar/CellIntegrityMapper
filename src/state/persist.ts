@@ -6,6 +6,8 @@ const KEY = 'cim:v1:';
 export const DEFAULT_SETTINGS: Settings = {
   source: 'demo',
   radiusKm: 3,
+  dailyRadiusKm: 12,
+  autoWiden: true,
   opencellidKey: '',
   opencellidBudget: 40,
   opencellidGenerations: ['2G', '3G', '4G', '5G'],
@@ -46,6 +48,14 @@ function write(name: string, value: unknown): void {
 }
 
 export const loadSettings = (): Settings => read('settings', DEFAULT_SETTINGS);
+/** False on a first visit, before anything has been saved. */
+export function hasSavedSettings(): boolean {
+  try {
+    return localStorage.getItem(KEY + 'settings') !== null;
+  } catch {
+    return false;
+  }
+}
 export const saveSettings = (s: Settings) => write('settings', s);
 export const loadFilters = (): Filters => read('filters', DEFAULT_FILTERS);
 export const saveFilters = (f: Filters) => write('filters', f);

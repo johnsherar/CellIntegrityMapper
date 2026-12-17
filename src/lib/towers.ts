@@ -27,7 +27,8 @@ const MIN_AZIMUTH_OFFSET_M = 60;
 /** Sites of the same carrier closer than this are treated as one tower. */
 export const MERGE_RADIUS_M = 150;
 
-interface Site extends LatLon {
+/** Cells of one base station (eNB/gNB/BTS) with an estimated position. */
+export interface Site extends LatLon {
   key: string;
   carrierKey: string;
   cells: Cell[];
@@ -106,22 +107,71 @@ export function groupMeasuredCells(input: MeasuredCell[], source: SourceId): Tow
     });
     sites.push({ key, carrierKey, lat: center.lat, lon: center.lon, cells, accuracyM });
   }
+  return mergeSites(sites, source);
+}
 
-  // Merge sites of the same carrier that sit on (roughly) the same spot. Biggest first so
-  // a well-measured site anchors the position.
+/** Grid used to find nearby towers while merging: ~220 m north–south. */
+const GRID_DEG = 0.002;
+
+/** Grid columns to look either side so that every point within MERGE_RADIUS_M is covered. */
+function gridSpan(lat: number): number {
+  const cos = Math.cos((Math.min(89.99, Math.abs(lat) + 0.01) * Math.PI) / 180);
+  return Math.min(2000, Math.ceil(MERGE_RADIUS_M / (GRID_DEG * 110_000 * cos)));
+}
+
+/**
+ * Merges sites of the same carrier that sit on (roughly) the same spot. Biggest first so a
+ * well-measured site anchors the position, and each site joins the earliest-made tower in
+ * reach. A grid index finds those towers without scanning them all, which keeps big
+ * searches fast; `indexed: false` scans instead (tests compare the two).
+ */
+export function mergeSites(sites: Site[], source: SourceId, indexed = true): Tower[] {
   sites.sort((a, b) => b.cells.length - a.cells.length);
-  const towers: (Tower & { weight: number })[] = [];
+  const towers: (Tower & { weight: number; gridKey: string })[] = [];
+  /** Grid key "carrier|row|col" → indexes of the towers in that square. */
+  const grid = new Map<string, number[]>();
+  const carrierOf = (t: Tower) => t.cells[0].carrierKey;
+
+  const findHost = (s: Site): number => {
+    if (!indexed) return towers.findIndex((t) => carrierOf(t) === s.carrierKey && distanceM(t, s) <= MERGE_RADIUS_M);
+    const row = Math.floor(s.lat / GRID_DEG);
+    const col = Math.floor(s.lon / GRID_DEG);
+    const span = gridSpan(s.lat);
+    let host = -1;
+    for (let r = row - 1; r <= row + 1; r++) {
+      for (let c = col - span; c <= col + span; c++) {
+        for (const i of grid.get(`${s.carrierKey}|${r}|${c}`) ?? []) {
+          if ((host < 0 || i < host) && distanceM(towers[i], s) <= MERGE_RADIUS_M) host = i;
+        }
+      }
+    }
+    return host;
+  };
+  /** Files tower `i` under the grid square of its current position. */
+  const place = (i: number) => {
+    const t = towers[i];
+    const key = `${carrierOf(t)}|${Math.floor(t.lat / GRID_DEG)}|${Math.floor(t.lon / GRID_DEG)}`;
+    if (key === t.gridKey) return;
+    const old = grid.get(t.gridKey);
+    const at = old ? old.indexOf(i) : -1;
+    if (old && at >= 0) old.splice(at, 1);
+    t.gridKey = key;
+    const list = grid.get(key);
+    if (list) list.push(i);
+    else grid.set(key, [i]);
+  };
+
   for (const s of sites) {
-    const host = towers.find(
-      (t) => t.cells[0].carrierKey === s.carrierKey && distanceM(t, s) <= MERGE_RADIUS_M,
-    );
-    if (host) {
+    const h = findHost(s);
+    if (h >= 0) {
+      const host = towers[h];
       const w = s.cells.length;
       host.lat = (host.lat * host.weight + s.lat * w) / (host.weight + w);
       host.lon = (host.lon * host.weight + s.lon * w) / (host.weight + w);
       host.weight += w;
       host.cells.push(...s.cells);
       host.positionAccuracyM = Math.min(host.positionAccuracyM ?? s.accuracyM, s.accuracyM);
+      if (indexed) place(h);
     } else {
       towers.push({
         id: `${source}:${s.key}`,
@@ -132,10 +182,12 @@ export function groupMeasuredCells(input: MeasuredCell[], source: SourceId): Tow
         positionAccuracyM: Math.round(s.accuracyM),
         cells: [...s.cells],
         weight: s.cells.length,
+        gridKey: '',
       });
+      if (indexed) place(towers.length - 1);
     }
   }
-  return towers.map(({ weight: _w, ...t }) => {
+  return towers.map(({ weight: _w, gridKey: _g, ...t }) => {
     t.positionAccuracyM = Math.round(t.positionAccuracyM ?? 0);
     for (const c of t.cells) c.towerId = t.id;
     t.cells.sort(compareCells);

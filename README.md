@@ -6,8 +6,10 @@ antenna's estimated coverage, and picks the tower likely to give the strongest s
 where you are, taking the terrain in between into account. Its compass shows every nearby
 tower by signal strength and helps you point a directional antenna at the one you choose.
 
-It is a static single-page app with no backend. Every data service it calls allows
-cross-origin requests from the browser.
+It is a static single-page app with no backend server. A daily GitHub Actions job
+downloads OpenCelliD's country files and publishes them with the site, so the app can
+show real towers with no API key and no request limits. Every other data service it
+calls allows cross-origin requests from the browser.
 
 ## Features
 
@@ -17,9 +19,16 @@ cross-origin requests from the browser.
   right-click (long-press) the map, or use **Pick on map**. The map position is kept in
   the URL (`#zoom/lat/lon`), so a view can be shared as a link.
 - **Data sources**
+  - **Daily files** (the default once they are set up): OpenCelliD's country files for
+    the United States, downloaded once a day by this site's own workflow and published
+    with it in small map tiles. No key and no request limits, and the search radius goes
+    up to 100 km. If no tower within your radius passes the filters, the search widens
+    to 25, 50, then 100 km and says so; untick **Search wider when nothing matches** to
+    keep to your radius. Setup and details: [Daily files](#daily-files).
   - **Demo**: simulated towers with fictional carriers, available anywhere with no setup.
     The map shows a "DEMO DATA" badge whenever this source is active.
-  - **OpenCelliD**: real, crowd-sourced cell data. You need a free API key from
+  - **OpenCelliD API**: the same crowd-sourced data, asked for directly, anywhere in the
+    world, within up to 12 km. You need a free API key from
     [opencellid.org](https://opencellid.org). The key stays in your browser's storage and
     is sent only to OpenCelliD. Each request returns at most 50 cells, for a box of at
     most 4 km², and a free key gets 1,000 requests a day. **Download only** makes them
@@ -118,6 +127,59 @@ The figures the app shows are estimates. Check them on site before you rely on t
   and the antenna itself. Calibrate (figure-eight motion), stand away from metal, then
   confirm against a known landmark or a hand-held compass.
 
+## Daily files
+
+The deploy workflow (`.github/workflows/deploy-pages.yml`) downloads OpenCelliD's
+per-country exports once a day and publishes them with the app under `ocid/`. The app
+then loads only the map tiles around each search from this same site.
+
+**One-time setup:** add your OpenCelliD key as a repository secret. On GitHub: the
+repository's **Settings → Secrets and variables → Actions → New repository secret**,
+named `OPENCELLID_KEY`. Then run the workflow from the **Actions** tab (**Deploy to
+GitHub Pages → Run workflow**), or wait for the daily run at 03:41 UTC. The key stays in
+GitHub's secret store; it is never published or sent to the browser.
+
+How it works:
+
+- **Download.** The daily run fetches the files for mobile country codes 310–316 (the
+  United States) from OpenCelliD's download service, checks each one, and keeps them in
+  the Actions cache. Deploys on push reuse the cached files, because OpenCelliD lets each
+  file be downloaded only twice a day. OpenCelliD rebuilds the files by 02:00 UTC and
+  leaves out cells not seen for 18 months. If a download fails, the site keeps the last
+  good files and the run is marked as failed (GitHub emails failed runs by default).
+- **Tiles.** `scripts/build-ocid-tiles.mjs` cuts the cells into 0.25° tiles
+  (`ocid/t/<row>/<col>.csv.gz`, with `row = floor(lat / 0.25)` and
+  `col = floor(lon / 0.25)`) and writes `ocid/manifest.json`, which lists every tile with
+  its cell count. The US set is a few million cells; each run's summary lists the cells,
+  tiles and total size. A 12 km search loads a handful of tiles.
+- **Published with the site, not committed.** The tiles go into the Pages deployment
+  rather than into the repository: tens of megabytes of new data every day would grow
+  the git history by gigabytes a year, and GitHub refuses files over 100 MB.
+- **Other countries.** Set `OPENCELLID_MCCS` (space-separated) and `OPENCELLID_LABEL` in
+  the workflow. Every country file counts toward OpenCelliD's download limits, and a
+  GitHub Pages site can be at most 1 GB.
+- **Keeping it running.** GitHub pauses scheduled workflows in a public repository after
+  60 days without a commit. The app warns when the files are more than 3 days old;
+  re-enable the workflow on the **Actions** tab.
+- **Licence.** The data is © OpenCelliD, CC BY-SA 4.0, and so are the tiles. The map
+  credits it, and `ocid/README.txt` and the manifest list what was changed: split into
+  tiles, NB-IoT rows and three unused columns removed, coordinates rounded to 5 decimal
+  places.
+
+To build the tiles yourself:
+
+```bash
+OPENCELLID_KEY=your-key node scripts/download-ocid.mjs ocid-raw 310 311 312 313 314 315 316
+```
+
+```bash
+npm run build && node scripts/build-ocid-tiles.mjs ocid-raw dist/ocid --label "the United States"
+```
+
+```bash
+npm run preview
+```
+
 ## CSV import
 
 Open the **CSV** source, choose a file, and pick a radius around the map centre (or
@@ -166,7 +228,8 @@ Other scripts:
 The app is published with GitHub Pages at
 **https://johnsherar.github.io/CellIntegrityMapper/**.
 `.github/workflows/deploy-pages.yml` runs the unit tests, builds the site and deploys it
-on every push to `main`. It needs a one-time setting: Settings → Pages → Source:
+on every push to `main`, and again every day with fresh OpenCelliD files (see
+[Daily files](#daily-files)). It needs a one-time setting: Settings → Pages → Source:
 **GitHub Actions**.
 
 `dist/` is a plain static site with relative asset paths, so any static host works
@@ -179,7 +242,7 @@ Safari can ask for motion permission.
 
 | Service | Used for | Terms |
 |---|---|---|
-| [OpenCelliD](https://opencellid.org) | cell locations | CC BY-SA 4.0; free key, daily request limit |
+| [OpenCelliD](https://opencellid.org) | cell locations: daily country files, or the API | CC BY-SA 4.0; free key; the API has a daily request limit, and each file can be downloaded twice a day |
 | [OpenStreetMap](https://www.openstreetmap.org) (tiles, Nominatim, Overpass) | basemap, address search, masts | ODbL; [usage policies](https://operations.osmfoundation.org/policies/) |
 | [Open-Meteo Elevation API](https://open-meteo.com/en/docs/elevation-api) | terrain profiles | CC BY 4.0; Copernicus DEM GLO-90 |
 | [OpenTopoMap](https://opentopomap.org), [Esri World Imagery](https://www.esri.com), [CARTO](https://carto.com/basemaps) | alternative basemaps | per provider; credited on the map |
@@ -201,8 +264,10 @@ src/
   lib/                 geodesy, band tables, cell IDs, propagation model, filters,
                        orientation maths, magnetic declination, link analysis and
                        terrain diffraction, tower ranking
-  providers/           demo, OpenCelliD, CSV, OSM, geocoding, elevation
+  providers/           daily files, demo, OpenCelliD, CSV, OSM, geocoding, elevation
   state/               settings persistence and URL hash
+scripts/               daily download and tile builder, operator-name table
 tests/unit/            Vitest unit tests
 tests/e2e/             Playwright browser tests
+tests/fakes/           stand-ins for OpenCelliD and the daily files
 ```

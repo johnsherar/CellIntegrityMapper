@@ -1,11 +1,28 @@
-# Builds the app and publishes it to GitHub Pages on every push to main.
-# One-time setup: repository Settings → Pages → Source: "GitHub Actions".
+# Builds the app and publishes it to GitHub Pages: on every push to main, and once a day
+# with fresh OpenCelliD data. One-time setup: repository Settings → Pages → Source:
+# "GitHub Actions".
+#
+# Daily files: the daily run downloads OpenCelliD's country exports for the MCCs below
+# (310–316 are the United States) using the OPENCELLID_KEY repository secret, cuts them
+# into map tiles (scripts/build-ocid-tiles.mjs) and publishes them with the app under
+# ocid/, so the app needs no key and has no request limits there. The downloaded files
+# are kept in the Actions cache, so pushes in between reuse them instead of downloading
+# again (OpenCelliD allows each file to be downloaded twice a day). Without the secret,
+# the site is published without daily files and the app falls back to its other sources.
 name: Deploy to GitHub Pages
 
 on:
   push:
     branches: [main]
+  schedule:
+    # Daily at 03:41 UTC, after OpenCelliD's exports are ready (02:00 UTC).
+    - cron: '41 3 * * *'
   workflow_dispatch:
+    inputs:
+      refresh:
+        description: Download fresh OpenCelliD files (each can be downloaded twice a day)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -16,9 +33,19 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
+env:
+  # Mobile country codes to download, and the name the app shows for them.
+  OPENCELLID_MCCS: '310 311 312 313 314 315 316'
+  OPENCELLID_LABEL: the United States
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      HAS_OPENCELLID_KEY: ${{ secrets.OPENCELLID_KEY != '' }}
+    outputs:
+      download_failed: ${{ steps.download.outcome == 'failure' }}
+      download_error: ${{ steps.download.outputs.error }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -28,6 +55,42 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+
+      - name: Restore the last downloaded OpenCelliD files
+        id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: ocid-raw
+          # Never an exact match: restore-keys picks the newest saved copy.
+          key: ocid-raw-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ocid-raw-
+
+      - name: Download today's OpenCelliD files
+        id: download
+        # Daily and manual runs download; a push only when nothing was saved yet.
+        if: env.HAS_OPENCELLID_KEY == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.refresh) || steps.restore.outputs.cache-matched-key == '')
+        continue-on-error: true
+        env:
+          OPENCELLID_KEY: ${{ secrets.OPENCELLID_KEY }}
+        run: node scripts/download-ocid.mjs ocid-raw $OPENCELLID_MCCS
+
+      - name: Keep the downloaded files for later builds
+        if: steps.download.outputs.downloaded == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ocid-raw
+          key: ocid-raw-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Build the daily map tiles
+        run: |
+          if ls ocid-raw/*.csv.gz >/dev/null 2>&1; then
+            node scripts/build-ocid-tiles.mjs ocid-raw dist/ocid --label "$OPENCELLID_LABEL"
+          elif [ "$HAS_OPENCELLID_KEY" != 'true' ]; then
+            echo "::notice::No OPENCELLID_KEY secret, so the site is published without daily OpenCelliD files."
+          else
+            echo "::warning::No OpenCelliD files to build tiles from; the site is published without daily files."
+          fi
+
       - uses: actions/upload-pages-artifact@v4
         with:
           path: dist
@@ -41,3 +104,17 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  # A failed download does not stop the site from being published (with the previous
+  # files), but it marks the run as failed so it shows up in the Actions tab and email.
+  report:
+    needs: [build, deploy]
+    if: always() && needs.build.outputs.download_failed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report the failed download
+        env:
+          ERROR: ${{ needs.build.outputs.download_error }}
+        run: |
+          echo "::error::The OpenCelliD download failed (${ERROR:-see the build log}). The site was published with the previous files, if any."
+          exit 1

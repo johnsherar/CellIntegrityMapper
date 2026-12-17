@@ -14,9 +14,11 @@ interface Props {
   shownTowers: number;
   totalTowers: number;
   shownCells: number;
+  /** Top of the distance slider, km: at least the search radius. */
+  distanceMaxKm: number;
 }
 
-export function FilterPanel({ filters: f, facets, slots, colorBy, darkMap, onChange, ...counts }: Props) {
+export function FilterPanel({ filters: f, facets, slots, colorBy, darkMap, onChange, distanceMaxKm, ...counts }: Props) {
   const set = (patch: Partial<Filters>) => onChange({ ...f, ...patch });
   const genOn = (g: Generation) => f.generations.includes(g);
 
@@ -148,9 +150,9 @@ export function FilterPanel({ filters: f, facets, slots, colorBy, darkMap, onCha
         <input
           type="range"
           min={0}
-          max={20}
-          step={0.5}
-          value={f.maxDistanceKm}
+          max={distanceMaxKm}
+          step={distanceMaxKm > 20 ? 1 : 0.5}
+          value={Math.min(f.maxDistanceKm, distanceMaxKm)}
           aria-label="Maximum distance"
           class="grow"
           onInput={(e) => set({ maxDistanceKm: Number((e.target as HTMLInputElement).value) })}

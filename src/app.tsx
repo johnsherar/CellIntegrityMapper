@@ -7,12 +7,14 @@ import { rankTowers } from './lib/ranking';
 import { useTerrainRanking } from './hooks/useTerrainRanking';
 import { loadDemo } from './providers/demo';
 import { loadOpenCellId } from './providers/opencellid';
+import { DailyDataError, fetchDailyManifest, loadDaily, searchRadiiKm, WIDEN_STEPS_KM, type DailyStatus } from './providers/daily';
 import { importCsv } from './providers/csv';
 import { loadStructures } from './providers/osm';
 import { prepareSources } from './map/heatmap';
-import { isDarkBasemap, MapView, type MapApi } from './map/MapView';
+import { COVERAGE_LIMIT, isDarkBasemap, MapView, type MapApi } from './map/MapView';
 import {
   DEFAULT_OBSERVER,
+  hasSavedSettings,
   loadFilters,
   loadObserver,
   loadOverrides,
@@ -46,6 +48,9 @@ function towerLabel(t: Tower): string {
   return t.name ?? carriers.join(' · ');
 }
 
+/** Largest radius a daily search widens to, km. */
+const WIDEST_KM = WIDEN_STEPS_KM[WIDEN_STEPS_KM.length - 1];
+
 /** `value`, updated only once it has stopped changing for `ms`. */
 function useDebounced<T>(value: T, ms: number): T {
   const [v, setV] = useState(value);
@@ -58,6 +63,8 @@ function useDebounced<T>(value: T, ms: number): T {
 
 export function App() {
   const hash = useMemo(readHash, []);
+  // Read before the settings are first saved: a first visit can start on the daily files.
+  const firstVisit = useMemo(() => !hasSavedSettings(), []);
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [filters, setFilters] = useState<Filters>(loadFilters);
   const [observer, setObserver] = useState<Observer>(
@@ -85,6 +92,11 @@ export function App() {
   const abortRef = useRef<AbortController | null>(null);
   const loadedAt = useRef<LatLon | null>(null);
   const [loadedCenter, setLoadedCenter] = useState<LatLon | null>(null);
+  const [daily, setDaily] = useState<DailyStatus>({ state: 'checking' });
+  /** Radius the last daily search covered, km (more than chosen when it widened). */
+  const [dailySearchedKm, setDailySearchedKm] = useState<number | null>(null);
+  /** On a first visit, loading waits (briefly) to learn whether the daily files exist. */
+  const [booted, setBooted] = useState(!firstVisit);
 
   // ---- persistence ------------------------------------------------------------
   useEffect(() => saveSettings(settings), [settings]);
@@ -94,11 +106,39 @@ export function App() {
 
   const patchSettings = useCallback((patch: Partial<Settings>) => setSettings((s) => ({ ...s, ...patch })), []);
 
+  // Latest filters and position, read by a daily search deciding whether to widen.
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
+  const observerRef = useRef(observer);
+  observerRef.current = observer;
+
+  // Are the daily files there? On a first visit, start on them if so.
+  useEffect(() => {
+    let done = false;
+    const boot = () => {
+      if (!done) setBooted(true);
+      done = true;
+    };
+    const timer = setTimeout(boot, 4000);
+    fetchDailyManifest()
+      .then((manifest) => {
+        setDaily({ state: 'ready', manifest });
+        if (firstVisit && !done) setSettings((s) => (s.source === 'demo' ? { ...s, source: 'daily' } : s));
+      })
+      .catch((e: DailyDataError) => setDaily({ state: e.kind === 'missing' ? 'missing' : 'error' }))
+      .finally(() => {
+        clearTimeout(timer);
+        boot();
+      });
+    return () => clearTimeout(timer);
+  }, []);
+
   // ---- loading ------------------------------------------------------------------
   // What to download from OpenCelliD; applied after a pause so a few quick taps cost one reload.
   const downloadOnly = useDebounced(JSON.stringify([settings.opencellidGenerations, settings.opencellidCarriers]), 800);
   const load = useCallback(
-    async (center: LatLon) => {
+    /** Loads towers around `center`; a daily search can start wider than chosen (`fromKm`). */
+    async (center: LatLon, fromKm?: number) => {
       abortRef.current?.abort();
       const ac = new AbortController();
       abortRef.current = ac;
@@ -124,6 +164,33 @@ export function App() {
           setRawTowers(r.towers);
           setNotes(r.notes);
           setNearbyCarriers(r.nearbyCarriers ?? []);
+        } else if (settings.source === 'daily') {
+          // Widen beyond the chosen radius until some tower passes the filters.
+          const startKm = Math.max(settings.dailyRadiusKm, fromKm ?? 0);
+          const radiiKm = searchRadiiKm(startKm, settings.autoWiden, filtersRef.current.maxDistanceKm);
+          // Only show "Loading" when it takes a moment (tiles in memory load at once).
+          const slow = setTimeout(() => !ac.signal.aborted && setLoading('Loading daily files…'), 200);
+          try {
+            const r = await loadDaily(center, {
+              radiiM: radiiKm.map((k) => k * 1000),
+              accept: (ts) => applyFilters(ts, filtersRef.current, observerRef.current).length > 0,
+              signal: ac.signal,
+              onProgress: (p) =>
+                !ac.signal.aborted &&
+                setLoading(`Loading daily files… ${p.tiles} of ${p.of} map tiles${p.radiusM > radiiKm[0] * 1000 ? ` (widening to ${p.radiusM / 1000} km)` : ''}`),
+            });
+            if (ac.signal.aborted) return;
+            setRawTowers(r.towers);
+            setNotes(r.notes);
+            setNearbyCarriers([]);
+            setDailySearchedKm(r.radiusM / 1000);
+            setDaily({ state: 'ready', manifest: r.manifest });
+          } catch (e) {
+            if (e instanceof DailyDataError && e.kind === 'missing') setDaily({ state: 'missing' });
+            throw e;
+          } finally {
+            clearTimeout(slow);
+          }
         } else {
           setRawTowers(csv?.towers ?? []);
           setNotes(csv ? csv.notes : ['Choose a CSV file to import towers.']);
@@ -144,13 +211,23 @@ export function App() {
           });
       } else setStructures([]);
     },
-    [settings.source, settings.radiusKm, settings.opencellidKey, settings.opencellidBudget, downloadOnly, settings.showStructures, csv],
+    [
+      settings.source,
+      settings.radiusKm,
+      settings.dailyRadiusKm,
+      settings.autoWiden,
+      settings.opencellidKey,
+      settings.opencellidBudget,
+      downloadOnly,
+      settings.showStructures,
+      csv,
+    ],
   );
 
   // Reload when the data settings change (at the last loaded centre).
   useEffect(() => {
-    load(loadedAt.current ?? observer);
-  }, [load]);
+    if (booted) load(loadedAt.current ?? observer);
+  }, [load, booted]);
 
   const moveObserver = useCallback(
     (o: Observer, opts: { fly?: boolean; reload?: boolean } = {}) => {
@@ -240,8 +317,18 @@ export function App() {
     [selected, aimPoint],
   );
 
-  const searchHere =
-    settings.source !== 'csv' && loadedCenter !== null && distanceM(mapCenter, loadedCenter) > settings.radiusKm * 1000 * 0.6;
+  /** Radius of the current search, km. */
+  const searchKm = settings.source === 'daily' ? (dailySearchedKm ?? settings.dailyRadiusKm) : settings.radiusKm;
+  const searchHere = settings.source !== 'csv' && loadedCenter !== null && distanceM(mapCenter, loadedCenter) > searchKm * 1000 * 0.6;
+
+  // A daily search widens when nothing passes the filters. When the filters change so that
+  // nothing passes any more, carry on widening from the radius already searched.
+  const widenKey = JSON.stringify([filters.generations, filters.excludedCarriers, filters.excludedBands, filters.excludedBandwidths, filters.maxDistanceKm]);
+  useEffect(() => {
+    if (settings.source !== 'daily' || !settings.autoWiden || loading || dailySearchedKm === null) return;
+    if (visible.length > 0 || dailySearchedKm >= WIDEST_KM || !loadedAt.current) return;
+    load(loadedAt.current, dailySearchedKm);
+  }, [widenKey]);
 
   // ---- actions -------------------------------------------------------------------------
   const selectTower = useCallback((id: string | null) => {
@@ -342,6 +429,7 @@ export function App() {
               notes={notes}
               nearbyCarriers={nearbyCarriers}
               csvName={csv?.name ?? null}
+              daily={daily}
               onImport={importFile}
               onReload={() => load(mapApi.current?.getCenter() ?? observer)}
             />
@@ -357,6 +445,7 @@ export function App() {
               shownTowers={visible.length}
               totalTowers={towers.length}
               shownCells={shownCells}
+              distanceMaxKm={Math.max(20, Math.ceil(searchKm))}
             />
           </Section>
           <Section title="Map display" defaultOpen={false}>
@@ -441,7 +530,14 @@ export function App() {
             )}
             {pickMode && <div class="pick-hint">Click the map to set your location · Esc to cancel</div>}
 
-            <Legend colorBy={settings.colorBy} coverage={settings.coverage} darkMap={darkMap} carriers={facets.carriers} slots={slots} />
+            <Legend
+              colorBy={settings.colorBy}
+              coverage={settings.coverage}
+              darkMap={darkMap}
+              carriers={facets.carriers}
+              slots={slots}
+              coverageLimit={!settings.coverageSelectedOnly && visible.length > COVERAGE_LIMIT ? COVERAGE_LIMIT : 0}
+            />
 
             {selected && (
               <TowerPanel

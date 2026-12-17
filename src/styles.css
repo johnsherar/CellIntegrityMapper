@@ -469,6 +469,11 @@ input[type='checkbox'] {
   font-size: 13px;
 }
 
+.note.warn {
+  border-left: 3px solid var(--warn-fill);
+  color: var(--ink);
+}
+
 .error {
   margin: 8px 0;
   padding: 8px 10px;
