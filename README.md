@@ -123,6 +123,12 @@ Other scripts:
 
 ### Deploying
 
+The app is published with GitHub Pages at
+**https://johnsherar.github.io/CellIntegrityMapper/**.
+`.github/workflows/deploy-pages.yml` runs the unit tests, builds the site and deploys it
+on every push to `main`. It needs a one-time setting: Settings → Pages → Source:
+**GitHub Actions**.
+
 `dist/` is a plain static site with relative asset paths, so any static host works
 (GitHub Pages, Netlify, Cloudflare Pages, S3, nginx). **Serve it over HTTPS.** Browsers
 only give geolocation and the compass and motion sensors to secure pages (`localhost`
