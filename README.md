@@ -15,6 +15,9 @@ It also works with no signal. After the first visit the app opens offline, and *
 this area** keeps the towers, masts and terrain around a place on the device; saved
 areas update themselves whenever there is a connection. See [Offline use](#offline-use).
 
+It also comes as an Android app and an iOS app, built from the same code. See
+[Android and iOS apps](#android-and-ios-apps).
+
 ## Features
 
 - **Location**: your GPS position, an address search (OpenStreetMap Nominatim; ZIP codes
@@ -99,6 +102,8 @@ areas update themselves whenever there is a connection. See [Offline use](#offli
 - **Offline use**: install the app and save the areas you need, and towers, coverage, the
   terrain-aware ranking, place search and the compass work with no signal. Details:
   [Offline use](#offline-use).
+- **Android and iOS apps**: the same app with the phone's own location, compass,
+  vibration and keep-screen-on features. Details: [Android and iOS apps](#android-and-ios-apps).
 
 ## How the estimates work, and their limits
 
@@ -247,6 +252,89 @@ The app is meant for places where the signal is poor, so it works without one.
 - **Not offline:** the basemap (streets, topography, imagery), the address search and the
   OpenCelliD API. Towers outside saved areas need a connection.
 
+## Android and iOS apps
+
+The app also comes as an Android app and an iOS app: the web app inside a native shell,
+made with [Capacitor](https://capacitorjs.com/). Its own files are on the phone, so it
+always opens without signal, and saved areas live in the app's own storage rather than
+a browser's (iOS may still clear it if the phone runs out of space). It uses the
+phone's location, compass, vibration and keep-screen-on features directly, and Android's
+back button closes the compass and panels. Towers come from the same daily files and
+mast tiles as the website, and **Save this area** and its updates work as described in
+[Offline use](#offline-use).
+
+### Android
+
+Install the latest build on the phone:
+
+1. Open
+   **https://github.com/johnsherar/CellIntegrityMapper/releases/download/android-latest/cell-mapper.apk**
+   in the phone's browser. On Android phones the website's **Offline** panel links it too.
+2. Open the downloaded file. The first time, Android asks you to allow installing apps
+   from your browser or Files app: allow it, go back, and install. Google Play Protect
+   may offer to scan the app first.
+3. Open **Cell Mapper** and allow location when asked.
+
+New builds install over the old one as updates and keep saved areas.
+`.github/workflows/apps.yml` builds one whenever a push to `main` changes the app and
+publishes it in the release
+[android-latest](https://github.com/johnsherar/CellIntegrityMapper/releases/tag/android-latest).
+Every build is signed with the same key, which the first build made and keeps in the
+draft release `android-signing-key`. Only people with write access to the repository can
+see drafts. **Keep that draft.** Android installs an update only if it has the same
+signature. With a new key, every phone must uninstall the app, and lose its saved
+areas, before installing the next build.
+
+From 2027, Google is rolling out a rule, country by country, that apps installed on
+certified Android phones must come from a verified developer, even outside Google
+Play. To keep installing this APK then, register its package name
+(`io.github.johnsherar.cellintegritymapper`) with a free
+[limited distribution account](https://developer.android.com/developer-verification/guides/limited-distribution)
+(no ID needed, up to 50 devices), or turn on Android's one-time "advanced flow" for
+unverified apps on each phone. See
+[Android developer verification](https://developer.android.com/developer-verification).
+
+### iOS
+
+Apple lets apps onto an iPhone only through the App Store, TestFlight or a developer's
+Mac, so there is no download link. The workflow builds the iOS project on every change,
+to check that it builds. To put the app on an iPhone:
+
+- **With a Mac and a free Apple ID:** install Xcode 27 and Node 24, clone the
+  repository, and run `npm ci` and `npm run app:sync`. Open `ios/App/App.xcodeproj` in
+  Xcode. Under **Signing & Capabilities**, pick your Apple ID as the team, and change
+  the bundle identifier if Xcode asks for a unique one. Connect the iPhone, turn on
+  **Developer Mode** on it if asked (Settings → Privacy & Security), and press **Run**.
+  An app signed this way stops opening after 7 days; run it from Xcode again to renew it.
+- **With the Apple Developer Program** ($99 a year), the app can go to TestFlight or
+  the App Store, and installs stop expiring every week.
+
+Without either, the website added to the Home Screen (Safari → **Share → Add to Home
+Screen**) does nearly everything the app does; see [Offline use](#offline-use).
+
+### Building the apps yourself
+
+Capacitor's command-line tool needs Node 24.
+
+```bash
+npm run app:sync
+```
+
+This builds the web app and copies it into `android/` and `ios/`. Then:
+
+- **Android:** open `android/` in Android Studio and press **Run**, or build a debug APK
+  with JDK 21 and the Android SDK:
+
+  ```bash
+  cd android && ./gradlew assembleDebug
+  ```
+
+  The APK is written to `android/app/build/outputs/apk/debug/`.
+- **iOS:** open `ios/App/App.xcodeproj` in Xcode 27 (macOS only).
+
+The app's name, ID and settings are in `capacitor.config.ts`. Its icons and launch
+screens are drawn from `public/favicon.svg` by `npm run icons`.
+
 ## CSV import
 
 Open the **CSV** source, choose a file, and pick a radius around the map centre (or
@@ -290,7 +378,8 @@ Other scripts:
 | `npm run test:e2e` | browser tests (Playwright); builds and serves the app itself |
 | `npm run operators` | regenerate `src/data/operators.json` (MCC/MNC → carrier names) |
 | `npm run places -- <place file> <ZCTA file> public/places` | rebuild the offline place list from the Census gazetteer files (see `scripts/build-places.mjs`) |
-| `npm run icons` | render the app icons in `public/icons/` from `public/favicon.svg` |
+| `npm run icons` | render the app icons (`public/icons/`) and the Android and iOS icons and launch screens from `public/favicon.svg` |
+| `npm run app:sync` | build the app and copy it into the Android and iOS projects (needs Node 24) |
 
 ### Deploying
 
@@ -299,7 +388,8 @@ The app is published with GitHub Pages at
 `.github/workflows/deploy-pages.yml` runs the unit tests, builds the site and deploys it
 on every push to `main`, and again every day with fresh OpenCelliD files (see
 [Daily files](#daily-files)). It needs a one-time setting: Settings → Pages → Source:
-**GitHub Actions**.
+**GitHub Actions**. `.github/workflows/apps.yml` builds the Android and iOS apps (see
+[Android and iOS apps](#android-and-ios-apps)).
 
 `dist/` is a plain static site with relative asset paths, so any static host works
 (GitHub Pages, Netlify, Cloudflare Pages, S3, nginx). **Serve it over HTTPS.** Browsers
@@ -336,12 +426,14 @@ src/
                        saved-area update hooks
   lib/                 geodesy, band tables, cell IDs, propagation model, filters,
                        orientation maths, magnetic declination, link analysis and
-                       terrain diffraction, tower ranking, saved offline areas, install
+                       terrain diffraction, tower ranking, saved offline areas, install,
+                       the phone's features (browser APIs, or plugins in the apps)
   providers/           daily files, demo, OpenCelliD, CSV, OSM, geocoding, elevation,
                        offline place search
   state/               settings persistence and URL hash
 public/places/         the offline place and ZIP code list
 public/icons/          app icons
+android/, ios/         the Android and iOS apps (Capacitor projects; capacitor.config.ts)
 scripts/               daily cell and weekly mast downloads and tile builders, the
                        service worker, place list and icon builders, operator-name table
 tests/unit/            Vitest unit tests

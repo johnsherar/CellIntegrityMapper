@@ -1,0 +1,140 @@
+# Builds the Android and iOS apps (the web app in a native shell, made with Capacitor; see
+# the README, "Android and iOS apps") whenever a push to main changes the app, and on demand.
+#
+# Android: a release APK, published as cell-mapper.apk in the release "android-latest",
+# which always holds the newest build:
+#   https://github.com/johnsherar/CellIntegrityMapper/releases/download/android-latest/cell-mapper.apk
+# Android installs an update only if it is signed with the same key as the app on the
+# phone, so the key must never change. The first build makes one and keeps it in the draft
+# release "android-signing-key", which only people with write access to this repository can
+# see; later builds download it from there. Its password below protects nothing on its own:
+# the draft's access is what keeps the key private, as it would for an Actions secret.
+# Deleting that draft makes the next build use a new key, and phones must then uninstall
+# the app before installing a new build.
+#
+# iOS: built for the simulator without signing, to check that the project builds. Putting
+# the app on an iPhone needs a Mac with Xcode; see the README.
+name: Build the apps
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'index.html'
+      - 'android/**'
+      - 'ios/**'
+      - 'capacitor.config.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'vite.config.ts'
+      - 'tsconfig.json'
+      - 'scripts/build-sw.mjs'
+      - '.github/workflows/apps.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One build at a time, and never stopped halfway through publishing.
+concurrency:
+  group: apps
+  cancel-in-progress: false
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # the signing-key draft and the android-latest release
+    env:
+      ANDROID_KEYSTORE_FILE: ${{ github.workspace }}/../release.p12
+      ANDROID_KEYSTORE_PASSWORD: cell-mapper-release
+      ANDROID_KEY_ALIAS: app
+    steps:
+      - uses: actions/checkout@v5
+      # The Capacitor command-line tool needs Node 24.
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      # Checks android/gradle/wrapper/gradle-wrapper.jar against Gradle's published checksums.
+      - uses: gradle/actions/wrapper-validation@v4
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync android
+
+      - name: Get the app's signing key
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The releases list includes drafts for this workflow's token. Any error here stops
+          # the build: making a new key by mistake would lock out every installed app.
+          draft="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[] | select(.draft and .tag_name == "android-signing-key")][0] // empty')"
+          if [ -n "$draft" ]; then
+            asset="$(jq -r '.assets[] | select(.name == "release.p12") | .id' <<< "$draft")"
+            if [ -z "$asset" ]; then
+              echo "::error::The draft release android-signing-key has no release.p12. Delete the draft to make a new key (phones must then reinstall the app)."
+              exit 1
+            fi
+            gh api "repos/$GITHUB_REPOSITORY/releases/assets/$asset" -H 'Accept: application/octet-stream' > "$ANDROID_KEYSTORE_FILE"
+            echo "Signing with the key from the draft release android-signing-key."
+          else
+            echo "::notice::No signing key yet: this build makes one and keeps it in the draft release android-signing-key."
+            keytool -genkeypair -noprompt -keystore "$ANDROID_KEYSTORE_FILE" -storetype PKCS12 \
+              -alias "$ANDROID_KEY_ALIAS" -keyalg RSA -keysize 4096 -validity 36500 -dname 'CN=Cell Mapper' \
+              -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEYSTORE_PASSWORD"
+            gh release create android-signing-key "$ANDROID_KEYSTORE_FILE" --draft \
+              --title 'Android signing key: keep this draft' \
+              --notes 'The key that signs the Android app (.github/workflows/apps.yml). Keep it: Android installs an update only if it is signed with the same key, so deleting this draft means a new key, and every phone must uninstall the app before installing the next build. Leave it a draft, so that only people with write access to the repository can download it.'
+          fi
+          keytool -list -keystore "$ANDROID_KEYSTORE_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" > /dev/null
+
+      - name: Build the APK
+        working-directory: android
+        run: ./gradlew --no-daemon assembleRelease -PappVersionCode=${{ github.run_number }} -PappVersionName=1.0.${{ github.run_number }}
+
+      - name: Check the signature
+        run: |
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+          "$apksigner" verify --print-certs android/app/build/outputs/apk/release/app-release.apk | grep -i 'SHA-256'
+
+      - name: Publish the APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/cell-mapper.apk"
+          gh release delete android-latest --yes --cleanup-tag || true
+          gh release create android-latest "$RUNNER_TEMP/cell-mapper.apk" --target "$GITHUB_SHA" --latest \
+            --title "Cell Mapper for Android, build ${{ github.run_number }}" \
+            --notes "The newest build of the Android app, made from commit ${GITHUB_SHA::7}.
+
+          **To install:** on the phone, download cell-mapper.apk below and open it. The first time, Android asks you to allow installing apps from your browser or Files app. Later builds install over it as updates and keep your saved areas.
+
+          The app reads the same daily cell files and mast tiles as the website, and keeps saved areas on the phone for use without signal."
+
+  ios:
+    # Capacitor 9 needs Xcode 27; this image has it.
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync ios
+      - run: xcodebuild -version
+      - name: Build for the simulator
+        run: >
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug
+          -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO build

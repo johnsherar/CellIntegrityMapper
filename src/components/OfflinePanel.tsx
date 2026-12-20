@@ -7,6 +7,7 @@ import { fetchDailyManifest, type DailyManifest } from '../providers/daily';
 import { fetchMastManifest, type MastManifest } from '../providers/osm';
 import { nearestPlaceName } from '../providers/places';
 import { useSavedAreas } from '../hooks/useOffline';
+import { ANDROID_APK_URL, isNativeApp } from '../lib/platform';
 import { Icon, Segmented } from './ui';
 
 interface Props {
@@ -43,6 +44,7 @@ function failure(e: unknown): string {
 }
 
 const INSTALL_TEXT: Record<Exclude<InstallState, 'prompt'>, string> = {
+  app: 'This is the app: it opens without signal, and keeps saved areas in its own storage.',
   installed: 'Installed: it opens from your home screen, with or without signal.',
   ios: 'To install it on an iPhone or iPad, tap Share, then Add to Home Screen. Installed, it opens without signal and keeps its saved areas.',
   menu: "To install it, use your browser's menu: Install app, or Add to Home screen. It then opens without signal.",
@@ -53,6 +55,7 @@ export function OfflinePanel(props: Props) {
   const areas = useSavedAreas();
   const supported = offlineSupported();
   const [install, setInstall] = useState<InstallState>(installState);
+  const android = /Android/i.test(navigator.userAgent);
   const [radiusKm, setRadiusKm] = useState(25);
   const [plan, setPlan] = useState<AreaPlan | null>(null);
   const [planErr, setPlanErr] = useState<string | null>(null);
@@ -150,7 +153,12 @@ export function OfflinePanel(props: Props) {
             <span class="muted small">Opens like an app, without signal too.</span>
           </div>
         ) : (
-          <p class={`small ${install === 'installed' ? 'good' : 'muted'}`}>{INSTALL_TEXT[install]}</p>
+          <p class={`small ${install === 'installed' || install === 'app' ? 'good' : 'muted'}`}>{INSTALL_TEXT[install]}</p>
+        )}
+        {android && install !== 'app' && (
+          <p class="small">
+            Or <a href={ANDROID_APK_URL}>download the Android app</a> (an APK file to install).
+          </p>
         )}
       </div>
 
@@ -289,7 +297,9 @@ export function OfflinePanel(props: Props) {
       <p class="muted small">
         Offline, the map's streets and imagery are not shown, but towers, coverage, terrain, place search and the compass work.
         {storage && storage.quota > 0 && ` This device keeps ${formatBytes(storage.usage)} for the app, of ${formatBytes(storage.quota)} it allows.`}
-        {storage && (storage.persisted ? ' The browser keeps it until you delete it.' : ' The browser may clear it if storage runs low; installing the app makes that less likely.')}
+        {storage &&
+          !isNativeApp() &&
+          (storage.persisted ? ' The browser keeps it until you delete it.' : ' The browser may clear it if storage runs low; installing the app makes that less likely.')}
       </p>
     </div>
   );

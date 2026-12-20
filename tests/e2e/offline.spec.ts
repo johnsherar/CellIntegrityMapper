@@ -1,7 +1,7 @@
-import { expect, test, type BrowserContext, type Page } from '@playwright/test';
-import { dailyFixture, dailySite, type DailyFixture } from '../fakes/daily';
+import { expect, test, type Page } from '@playwright/test';
+import { dailyFixture, dailySite } from '../fakes/daily';
 import { destination } from '../../src/lib/geo';
-import { TERRARIUM_URL, terrariumTile } from '../fakes/terrarium';
+import { serveNetwork } from './network';
 
 // These tests need the app's service worker, which the other tests block
 // (playwright.config.ts). Requests the worker answers never reach page.route(), so the
@@ -15,46 +15,12 @@ test.beforeEach(async ({ context }) => {
 
 const OBS = { lat: 39.7392, lon: -104.9903 };
 
-// Node's Buffer (a Uint8Array), without pulling @types/node into the typecheck.
-declare const Buffer: { from(bytes: Uint8Array): Uint8Array };
-
 /** Waits until the service worker answers for the page, as it does on every later visit. */
 async function workerInControl(page: Page) {
   await page.evaluate(async () => {
     await navigator.serviceWorker.ready;
     if (!navigator.serviceWorker.controller) await new Promise((r) => navigator.serviceWorker.addEventListener('controllerchange', r, { once: true }));
   });
-}
-
-/**
- * Fakes the network this site's data comes from: the daily files from `fx` and flat
- * terrain. Once `signal.on` is false every such request fails, as it would with no signal.
- * Returns the paths asked for, in order.
- */
-async function serveNetwork(context: BrowserContext, fx: DailyFixture) {
-  const signal = { on: true };
-  const asked: string[] = [];
-  await context.route(/\/ocid\//, (route) => {
-    const path = new URL(route.request().url()).pathname.replace(/^.*\/ocid\//, 'ocid/');
-    asked.push(path);
-    if (!signal.on) return route.abort('internetdisconnected');
-    if (path === 'ocid/manifest.json') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fx.manifest) });
-    const text = fx.files.get(path.slice('ocid/'.length));
-    return text === undefined ? route.fulfill({ status: 404, body: 'Not found' }) : route.fulfill({ status: 200, contentType: 'text/csv', body: text });
-  });
-  await context.route(TERRARIUM_URL, async (route) => {
-    const url = route.request().url();
-    asked.push(url.replace(/^.*\/terrarium\//, 'terrain/'));
-    if (!signal.on) return route.abort('internetdisconnected');
-    const [, z, x, y] = url.match(TERRARIUM_URL)!.map(Number);
-    await route.fulfill({
-      status: 200,
-      contentType: 'image/png',
-      headers: { 'access-control-allow-origin': '*' },
-      body: Buffer.from(await terrariumTile(z, x, y, () => 1600)),
-    });
-  });
-  return { signal, asked };
 }
 
 test('once visited, the app opens with no signal and finds places from its own list', async ({ page, context }) => {

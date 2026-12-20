@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Cell Mapper</string>
+    <string name="title_activity_main">Cell Mapper</string>
+    <string name="package_name">io.github.johnsherar.cellintegritymapper</string>
+    <string name="custom_url_scheme">io.github.johnsherar.cellintegritymapper</string>
+</resources>

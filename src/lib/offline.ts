@@ -1,18 +1,19 @@
 /**
  * Saved offline areas. Saving an area downloads the daily cell tiles, mast tiles and
- * terrain tiles around a point into Cache Storage, where the service worker
- * (src/service-worker.js) finds them when the network cannot answer, so the app works
- * there with no signal. Each area remembers the files it saved: an update fetches the
- * newest versions and drops the old ones, and deleting an area keeps the files another
- * area still uses.
+ * terrain tiles around a point onto the device (Cache Storage in a browser, IndexedDB in
+ * the apps: src/lib/offline-store.ts), where the service worker (src/service-worker.js)
+ * and the app's own data fetch (src/lib/data-fetch.ts) find them when the network cannot
+ * answer, so the app works there with no signal. Each area remembers the files it saved:
+ * an update fetches the newest versions and drops the old ones, and deleting an area keeps
+ * the files another area still uses.
  */
 import type { LatLon, OfflineUpdates } from '../types';
 import { dailyManifestUrl, dailyTiles, dailyTileUrl, fetchDailyManifest, type DailySourceOptions } from '../providers/daily';
 import { fetchMastManifest, mastManifestUrl, mastsCover, mastTilesAround, mastTileUrl, type MastSourceOptions } from '../providers/osm';
 import { terrainTilesAround, terrainTileUrl } from '../providers/elevation';
+import { OFFLINE_CACHE, offlineStore, type Store, type StoreCache } from './offline-store';
 
-/** The cache the service worker reads saved areas from (OFFLINE in src/service-worker.js). */
-export const OFFLINE_CACHE = 'cim-offline-v1';
+export { OFFLINE_CACHE } from './offline-store';
 export const AREA_RADII_KM = [12, 25, 50, 100];
 const AREAS_KEY = 'cim:v1:offline-areas';
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -68,7 +69,7 @@ export interface SavedArea extends Omit<AreaPlan, 'files' | 'estimate'> {
 export type UpdatePolicy = OfflineUpdates;
 
 export interface OfflineEnv {
-  caches: CacheStorage;
+  caches: Store;
   storage: Pick<Storage, 'getItem' | 'setItem'>;
   fetchImpl: typeof fetch;
   daily?: DailySourceOptions;
@@ -76,10 +77,13 @@ export interface OfflineEnv {
   now(): Date;
 }
 
-export const offlineSupported = () => typeof caches !== 'undefined' && typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
+/** True when this device can keep saved areas. */
+export const offlineSupported = () => offlineStore() !== null;
+
+const noStore: Store = { open: () => Promise.reject(new Error('This device cannot keep saved areas.')) };
 
 function defaultEnv(): OfflineEnv {
-  return { caches, storage: localStorage, fetchImpl: (...a) => fetch(...a), now: () => new Date() };
+  return { caches: offlineStore() ?? noStore, storage: localStorage, fetchImpl: (...a) => fetch(...a), now: () => new Date() };
 }
 
 // ---- the list of areas ------------------------------------------------------------------
@@ -175,7 +179,7 @@ export interface SaveOptions {
 const aborted = (e: unknown) => (e as Error)?.name === 'AbortError';
 
 /** Bytes kept for one file; 0 for a tile that no longer exists; null when it could not be downloaded. */
-async function keepFile(cache: Cache, f: PlannedFile, env: OfflineEnv, signal?: AbortSignal): Promise<number | null> {
+async function keepFile(cache: StoreCache, f: PlannedFile, env: OfflineEnv, signal?: AbortSignal): Promise<number | null> {
   if (f.kind !== 'manifest') {
     // Tiles never change under the same URL: one saved for another area will do.
     const have = await cache.match(f.url, { ignoreVary: true });
@@ -243,7 +247,7 @@ export function saveArea(plan: AreaPlan, opts: SaveOptions = {}): Promise<SavedA
 async function prune(env: OfflineEnv): Promise<void> {
   const used = new Set(listAreas(env).flatMap((a) => a.urls));
   const cache = await env.caches.open(OFFLINE_CACHE);
-  for (const req of await cache.keys()) if (!used.has(req.url)) await cache.delete(req);
+  for (const { url } of await cache.keys()) if (!used.has(url)) await cache.delete(url);
 }
 
 export function deleteArea(id: string, env: OfflineEnv = defaultEnv()): Promise<void> {

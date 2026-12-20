@@ -15,6 +15,7 @@ import { Field, Icon, NumberInput, Segmented, SignalBars } from './ui';
 import { PathProfile } from './PathProfile';
 import { CompassDial, type DialTower } from './CompassDial';
 import { bySignal, cellTerrain, type RankedTower } from '../lib/ranking';
+import { buzz, canLocate, keepScreenOn, watchPosition } from '../lib/device';
 
 interface Props {
   observer: Observer;
@@ -153,40 +154,22 @@ export function Compass(p: Props) {
       return;
     }
     audio.current.update(delta, aligned);
-    if (aligned && !wasAligned.current && vibrateOn && live) navigator.vibrate?.(60);
+    if (aligned && !wasAligned.current && vibrateOn && live) buzz(60);
     wasAligned.current = aligned;
   }, [!!target, delta, aligned, vibrateOn, live]);
   useEffect(() => () => audio.current.stop(), []);
 
   // Keep the screen awake while the compass is open.
-  useEffect(() => {
-    let lock: { release(): Promise<void> } | null = null;
-    const nav = navigator as unknown as { wakeLock?: { request(t: 'screen'): Promise<{ release(): Promise<void> }> } };
-    nav.wakeLock
-      ?.request('screen')
-      .then((l) => (lock = l))
-      .catch(() => {});
-    return () => {
-      lock?.release().catch(() => {});
-    };
-  }, []);
+  useEffect(() => keepScreenOn(), []);
 
   // Optional live GPS for the observer (e.g. walking to the install spot).
   useEffect(() => {
-    if (!followGps || !navigator.geolocation) return;
-    const id = navigator.geolocation.watchPosition(
-      (pos) =>
-        p.onObserverUpdate({
-          lat: pos.coords.latitude,
-          lon: pos.coords.longitude,
-          accuracyM: pos.coords.accuracy,
-          kind: 'gps',
-          label: 'My location (live)',
-        }),
+    if (!followGps || !canLocate()) return;
+    return watchPosition(
+      (f) => p.onObserverUpdate({ lat: f.lat, lon: f.lon, accuracyM: f.accuracyM, kind: 'gps', label: 'My location (live)' }),
       () => setFollowGps(false),
-      { enableHighAccuracy: true, maximumAge: 2000 },
+      { highAccuracy: true, maxAgeMs: 2000 },
     );
-    return () => navigator.geolocation.clearWatch(id);
   }, [followGps]);
 
   useEffect(() => {

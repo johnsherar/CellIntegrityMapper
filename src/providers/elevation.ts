@@ -9,22 +9,22 @@
 import type { LatLon } from '../types';
 import { distanceM, interpolate } from '../lib/geo';
 import { decodePng, type Png } from '../lib/png';
+import { dataFetch } from '../lib/data-fetch';
+import { TERRAIN_ZOOM, terrainTileUrl } from './terrain-tiles';
 
-export const TERRAIN_TILES = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium';
-export const TERRAIN_ZOOM = 11;
+export { TERRAIN_TILES, TERRAIN_ZOOM, terrainTileUrl } from './terrain-tiles';
 const SIZE = 256;
 const CONCURRENCY = 6;
 /** Decoded tiles kept in memory (256 KB each). */
 const MAX_TILES = 64;
 
-export const terrainTileUrl = (x: number, y: number, z = TERRAIN_ZOOM) => `${TERRAIN_TILES}/${z}/${x}/${y}.png`;
-
 type TileFetch = (url: string) => Promise<Response>;
-let fetchTile: TileFetch = (url) => fetch(url);
+// Saved offline areas answer first (src/lib/data-fetch.ts).
+let fetchTile: TileFetch = (url) => dataFetch(url);
 
-/** Replaces how tiles are fetched (saved offline areas answer first; tests fake it). */
+/** Replaces how tiles are fetched (tests fake it); null restores the default. */
 export function setTerrainFetch(f: TileFetch | null): void {
-  fetchTile = f ?? ((url) => fetch(url));
+  fetchTile = f ?? ((url) => dataFetch(url));
 }
 
 // Tiles loaded or loading, by "x/y", least recently used first.

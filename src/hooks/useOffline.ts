@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { listAreas, offlineSupported, onAreasChanged, updateDueAreas, type SavedArea, type UpdatePolicy } from '../lib/offline';
+import { isOnline, onReconnect } from '../lib/device';
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -22,8 +23,12 @@ export function useOfflineAutoUpdate(policy: UpdatePolicy): boolean {
     let stopped = false;
     const check = async () => {
       const saveData = (navigator as { connection?: { saveData?: boolean } }).connection?.saveData;
-      if (running || stopped || !navigator.onLine || saveData || !listAreas().length) return;
+      if (running || stopped || saveData || !listAreas().length) return;
       running = true;
+      if (!(await isOnline().catch(() => true))) {
+        running = false;
+        return;
+      }
       setBusy(true);
       try {
         await updateDueAreas(policy);
@@ -36,11 +41,11 @@ export function useOfflineAutoUpdate(policy: UpdatePolicy): boolean {
     };
     void check();
     const timer = setInterval(check, HOUR_MS);
-    addEventListener('online', check);
+    const stopListening = onReconnect(() => void check());
     return () => {
       stopped = true;
       clearInterval(timer);
-      removeEventListener('online', check);
+      stopListening();
     };
   }, [policy]);
   return busy;

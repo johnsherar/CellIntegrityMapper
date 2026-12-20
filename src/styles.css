@@ -497,7 +497,8 @@ input[type='checkbox'] {
   height: 100vh;
   height: 100dvh;
   display: grid;
-  grid-template-rows: 52px 1fr;
+  /* The top inset is the status bar or notch, when the page runs edge to edge (the apps). */
+  grid-template-rows: calc(52px + env(safe-area-inset-top)) 1fr;
   /* minmax(0, …): no content (a long title, a toolbar) may widen the page past the screen. */
   grid-template-columns: minmax(0, 1fr);
   overflow: hidden;
@@ -508,6 +509,7 @@ input[type='checkbox'] {
   align-items: center;
   gap: 10px;
   padding: 0 12px;
+  padding-top: env(safe-area-inset-top);
   padding-left: max(12px, env(safe-area-inset-left));
   padding-right: max(12px, env(safe-area-inset-right));
   border-bottom: 1px solid var(--border);
@@ -1491,6 +1493,7 @@ input[type='checkbox'] {
   display: grid;
   place-items: center;
   padding: 16px;
+  padding-top: max(16px, env(safe-area-inset-top));
   background: rgba(0, 0, 0, 0.5);
 }
 
@@ -2185,7 +2188,7 @@ input[type='checkbox'] {
     max-height: 100dvh;
     height: 100dvh;
     border-radius: 0;
-    padding: 12px 14px calc(20px + env(safe-area-inset-bottom));
+    padding: calc(12px + env(safe-area-inset-top)) 14px calc(20px + env(safe-area-inset-bottom));
   }
 
   .compass-grid {

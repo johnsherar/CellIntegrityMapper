@@ -1,5 +1,8 @@
+import 'fake-indexeddb/auto'; // IDBKeyRange and the other globals a browser has
+import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, describe, expect, it } from 'vitest';
 import { areasDue, deleteArea, listAreas, OFFLINE_CACHE, planArea, saveArea, updateArea, updateDueAreas, type OfflineEnv } from '../../src/lib/offline';
+import { idbStore, type Store } from '../../src/lib/offline-store';
 import { resetDailyCache } from '../../src/providers/daily';
 import { resetMastCache } from '../../src/providers/osm';
 import { terrainTilesAround } from '../../src/providers/elevation';
@@ -16,8 +19,14 @@ afterEach(() => {
   resetMastCache();
 });
 
+/** Where areas are saved: Cache Storage in a browser, IndexedDB in the apps. */
+const STORES: [string, () => Store][] = [
+  ['Cache Storage', () => new FakeCacheStorage().asCacheStorage],
+  ['IndexedDB', () => idbStore(new IDBFactory())],
+];
+
 /** A site with daily files (one build per `version`), masts for the US and terrain tiles. */
-function fakeSite() {
+function fakeSite(store: Store) {
   let build = { version: '20261217T120500Z', generated: '2026-12-17T12:05:00Z' };
   let down = false;
   const failing = new Set<string>();
@@ -51,9 +60,8 @@ function fakeSite() {
     if (url.includes('elevation-tiles-prod')) return new Response(new Uint8Array(1000));
     return new Response('Not found', { status: 404 });
   }) as typeof fetch;
-  const caches = new FakeCacheStorage();
   const env: OfflineEnv = {
-    caches: caches.asCacheStorage,
+    caches: store,
     storage: memoryStorage(),
     fetchImpl,
     daily: { base: `${SITE}ocid/` },
@@ -63,7 +71,7 @@ function fakeSite() {
   return {
     env,
     calls,
-    cached: async () => [...(await caches.open(OFFLINE_CACHE)).entries.keys()].sort(),
+    cached: async () => (await (await store.open(OFFLINE_CACHE)).keys()).map((k) => k.url).sort(),
     newBuild(version: string, generated: string) {
       build = { version, generated };
       resetDailyCache();
@@ -75,9 +83,9 @@ function fakeSite() {
   };
 }
 
-describe('saved offline areas', () => {
+describe.each(STORES)('saved offline areas, in %s', (_, newStore) => {
   it('plans the cell, mast and terrain tiles around a point', async () => {
-    const site = fakeSite();
+    const site = fakeSite(newStore());
     const plan = await planArea(DENVER, 12, 'Denver, CO', site.env);
     const terrain = terrainTilesAround(DENVER, 12_000).length;
     expect(plan.cells).toEqual({ version: '20261217T120500Z', date: '2026-12-17T12:05:00Z', tiles: 1, count: 3 });
@@ -90,7 +98,7 @@ describe('saved offline areas', () => {
   });
 
   it('saves the files and lists the area', async () => {
-    const site = fakeSite();
+    const site = fakeSite(newStore());
     const plan = await planArea(DENVER, 12, 'Denver, CO', site.env);
     const progress: number[] = [];
     const area = await saveArea(plan, { env: site.env, onProgress: (p) => progress.push(p.done) });
@@ -103,7 +111,7 @@ describe('saved offline areas', () => {
   });
 
   it('keeps tiles another area uses when one is deleted', async () => {
-    const site = fakeSite();
+    const site = fakeSite(newStore());
     const a = await saveArea(await planArea(DENVER, 12, 'Denver', site.env), { env: site.env });
     const b = await saveArea(await planArea(GOLDEN, 12, 'Golden', site.env), { env: site.env });
     const shared = a.urls.filter((u) => b.urls.includes(u));
@@ -116,7 +124,7 @@ describe('saved offline areas', () => {
   });
 
   it('an update fetches the new build and drops the old, without fetching terrain again', async () => {
-    const site = fakeSite();
+    const site = fakeSite(newStore());
     const area = await saveArea(await planArea(DENVER, 12, 'Denver', site.env), { env: site.env });
     site.newBuild('20261218T120500Z', '2026-12-18T12:05:00Z');
     site.calls.length = 0;
@@ -131,7 +139,7 @@ describe('saved offline areas', () => {
   });
 
   it('notes files it could not download, and an update fills them in', async () => {
-    const site = fakeSite();
+    const site = fakeSite(newStore());
     site.failing.add('elevation-tiles-prod/terrarium/11/');
     const area = await saveArea(await planArea(DENVER, 12, 'Denver', site.env), { env: site.env });
     expect(area.missing).toBe(area.terrainTiles);
@@ -143,7 +151,7 @@ describe('saved offline areas', () => {
   });
 
   it('is due for an update by the policy: daily, weekly or never', async () => {
-    const site = fakeSite();
+    const site = fakeSite(newStore());
     await saveArea(await planArea(DENVER, 12, 'Denver', site.env), { env: site.env });
     expect(await areasDue('daily', site.env)).toEqual([]);
     site.newBuild('20261218T120500Z', '2026-12-18T12:05:00Z');
@@ -155,7 +163,7 @@ describe('saved offline areas', () => {
   });
 
   it('needs a connection to plan, and keeps nothing from a save that was stopped', async () => {
-    const site = fakeSite();
+    const site = fakeSite(newStore());
     site.setDown(true);
     await expect(planArea(DENVER, 12, 'Denver', site.env)).rejects.toThrow('Could not reach this site to save the area. Check your connection.');
     site.setDown(false);

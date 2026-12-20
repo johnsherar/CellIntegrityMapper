@@ -27,9 +27,6 @@ function bearingTo(a: LatLon, b: LatLon) {
   return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
 }
 
-// Node's Buffer (a Uint8Array), without pulling @types/node into the typecheck.
-declare const Buffer: { from(bytes: Uint8Array): Uint8Array };
-
 /** Serves terrain tiles built from `elevationAt`; returns the tile URLs requested. */
 async function mockElevation(page: Page, elevationAt: (p: LatLon) => number) {
   const requests: string[] = [];

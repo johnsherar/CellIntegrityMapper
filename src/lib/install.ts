@@ -1,8 +1,11 @@
 /**
  * Installing the app: the browser's own install prompt where it offers one (Chrome, Edge,
  * Samsung Internet), and how to install it where it does not (Safari on iPhone and iPad).
- * The prompt is offered once, early, so this listens from the start.
+ * The prompt is offered once, early, so this listens from the start. Inside the Android or
+ * iOS app there is nothing to install.
  */
+import { isNativeApp } from './platform';
+
 type InstallPrompt = Event & { prompt(): Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> };
 
 let offered: InstallPrompt | null = null;
@@ -22,10 +25,11 @@ if (typeof window !== 'undefined') {
   });
 }
 
-export type InstallState = 'installed' | 'prompt' | 'ios' | 'menu' | 'unsupported';
+export type InstallState = 'app' | 'installed' | 'prompt' | 'ios' | 'menu' | 'unsupported';
 
 /** How this browser can install the app, if at all. */
 export function installState(): InstallState {
+  if (isNativeApp()) return 'app';
   if (installed || matchMedia('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone) return 'installed';
   if (!('serviceWorker' in navigator) || !isSecureContext) return 'unsupported';
   if (offered) return 'prompt';

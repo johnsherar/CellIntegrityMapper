@@ -38,10 +38,16 @@ import { Compass } from './components/Compass';
 import { BestBar } from './components/BestBar';
 import { OfflinePanel } from './components/OfflinePanel';
 import { useOfflineAutoUpdate, useSavedAreas } from './hooks/useOffline';
+import { canLocate, currentPosition, onBackButton, type PositionFailure } from './lib/device';
+import { isNativeApp } from './lib/platform';
 
-function geoErrorText(err: GeolocationPositionError): string {
-  if (err.code === err.PERMISSION_DENIED) return 'Location permission was denied. Allow it in your browser, or search for an address.';
-  if (err.code === err.TIMEOUT) return 'Timed out finding your location. Try again outdoors or search for an address.';
+function geoErrorText(err: PositionFailure): string {
+  if (err.code === 1)
+    return isNativeApp()
+      ? "Location permission was denied. Allow it in your phone's settings for Cell Mapper, or search for an address."
+      : 'Location permission was denied. Allow it in your browser, or search for an address.';
+  if (err.code === 3) return 'Timed out finding your location. Try again outdoors or search for an address.';
+  if (err.locationOff) return "Location is turned off on this phone. Turn it on in the phone's settings, or search for an address.";
   return 'Your location is unavailable. Search for an address or pick a point on the map.';
 }
 
@@ -247,27 +253,20 @@ export function App() {
   const offlineUpdating = useOfflineAutoUpdate(settings.offlineUpdates);
 
   const locate = useCallback(() => {
-    if (!navigator.geolocation) {
+    if (!canLocate()) {
       setError('This browser cannot share its location. Search for an address instead.');
       return;
     }
     setLocating(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
+    currentPosition({ highAccuracy: true, timeoutMs: 15000, maxAgeMs: 30000 }).then(
+      (p) => {
         setLocating(false);
-        moveObserver({
-          lat: pos.coords.latitude,
-          lon: pos.coords.longitude,
-          accuracyM: pos.coords.accuracy,
-          kind: 'gps',
-          label: 'My location',
-        });
+        moveObserver({ lat: p.lat, lon: p.lon, accuracyM: p.accuracyM, kind: 'gps', label: 'My location' });
       },
-      (err) => {
+      (err: PositionFailure) => {
         setLocating(false);
         setError(geoErrorText(err));
       },
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 },
     );
   }, [moveObserver]);
 
@@ -391,6 +390,18 @@ export function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [compassOpen, pickMode, selectedId]);
+
+  // Android's back button closes the top-most panel too; with none open, the app goes to the background.
+  const closeTopmost = useRef<() => boolean>(() => false);
+  closeTopmost.current = () => {
+    if (compassOpen) setCompassOpen(false);
+    else if (pickMode) setPickMode(false);
+    else if (selectedId) selectTower(null);
+    else if (drawerOpen) setDrawerOpen(false);
+    else return false;
+    return true;
+  };
+  useEffect(() => onBackButton(() => closeTopmost.current()), []);
 
   const activeFilters = filtersActive(filters);
 

@@ -8,3 +8,8 @@ playwright-report/
 .vite/
 ocid-raw/
 osm-raw/
+
+# App signing keys never go in the repository (see the app workflow).
+*.p12
+*.jks
+*.keystore

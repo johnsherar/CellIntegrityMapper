@@ -9,6 +9,8 @@
  */
 import type { LatLon, Structure } from '../types';
 import { distanceM } from '../lib/geo';
+import { dataFetch } from '../lib/data-fetch';
+import { dataSiteBase } from '../lib/platform';
 
 const ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
@@ -77,7 +79,7 @@ export interface MastManifest {
 }
 
 export interface MastSourceOptions {
-  /** URL of the folder holding manifest.json; defaults to `osm/` beside the page. */
+  /** URL of the folder holding manifest.json; defaults to `osm/` beside the page (the website, in the apps). */
   base?: string;
   fetchImpl?: typeof fetch;
 }
@@ -85,8 +87,9 @@ export interface MastSourceOptions {
 const MANIFEST_TTL_MS = 30 * 60 * 1000;
 /** Overpass searches are kept to this radius, to go easy on the public servers. */
 const OVERPASS_MAX_M = 25_000;
-const baseUrl = (o: MastSourceOptions) => o.base ?? new URL('osm/', document.baseURI).href;
-const doFetch = (o: MastSourceOptions): typeof fetch => o.fetchImpl ?? ((...a) => fetch(...a));
+const baseUrl = (o: MastSourceOptions) => o.base ?? new URL('osm/', dataSiteBase()).href;
+// By default, saved offline areas answer when the network cannot (src/lib/data-fetch.ts).
+const doFetch = (o: MastSourceOptions): typeof fetch => o.fetchImpl ?? dataFetch;
 
 let manifestCache: { base: string; at: number; promise: Promise<MastManifest | null> } | null = null;
 const tileCache = new Map<string, Structure[]>();

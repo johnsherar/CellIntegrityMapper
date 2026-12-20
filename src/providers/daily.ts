@@ -10,6 +10,8 @@
 import type { LatLon, LoadResult, Tech, Tower } from '../types';
 import { distanceM } from '../lib/geo';
 import { groupMeasuredCells, type MeasuredCell } from '../lib/towers';
+import { dataFetch } from '../lib/data-fetch';
+import { dataSiteBase } from '../lib/platform';
 
 export interface DailyManifest {
   format: number;
@@ -69,13 +71,14 @@ export class DailyDataError extends Error {
 }
 
 export interface DailySourceOptions {
-  /** URL of the folder holding manifest.json; defaults to `ocid/` beside the page. */
+  /** URL of the folder holding manifest.json; defaults to `ocid/` beside the page (the website, in the apps). */
   base?: string;
   fetchImpl?: typeof fetch;
 }
 
-const baseUrl = (o: DailySourceOptions) => o.base ?? new URL('ocid/', document.baseURI).href;
-const doFetch = (o: DailySourceOptions): typeof fetch => o.fetchImpl ?? ((...a) => fetch(...a));
+const baseUrl = (o: DailySourceOptions) => o.base ?? new URL('ocid/', dataSiteBase()).href;
+// By default, saved offline areas answer when the network cannot (src/lib/data-fetch.ts).
+const doFetch = (o: DailySourceOptions): typeof fetch => o.fetchImpl ?? dataFetch;
 
 /** URL of the daily files' manifest. */
 export const dailyManifestUrl = (opts: DailySourceOptions = {}) => `${baseUrl(opts)}manifest.json`;
