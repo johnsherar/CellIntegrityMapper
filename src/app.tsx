@@ -7,14 +7,13 @@ import { rankTowers } from './lib/ranking';
 import { useTerrainRanking } from './hooks/useTerrainRanking';
 import { loadDemo } from './providers/demo';
 import { loadOpenCellId } from './providers/opencellid';
-import { DailyDataError, fetchDailyManifest, loadDaily, searchRadiiKm, WIDEN_STEPS_KM, type DailyStatus } from './providers/daily';
+import { DailyDataError, dailyManifest, loadDaily, searchRadiiKm, WIDEN_STEPS_KM, type DailyManifest, type DailyStatus } from './providers/daily';
 import { importCsv } from './providers/csv';
 import { loadStructures } from './providers/osm';
 import { prepareSources } from './map/heatmap';
 import { COVERAGE_LIMIT, isDarkBasemap, MapView, type MapApi } from './map/MapView';
 import {
   DEFAULT_OBSERVER,
-  hasSavedSettings,
   loadFilters,
   loadObserver,
   loadOverrides,
@@ -36,9 +35,9 @@ import { TowerPanel } from './components/TowerPanel';
 import { Legend } from './components/Legend';
 import { Compass } from './components/Compass';
 import { BestBar } from './components/BestBar';
-import { OfflinePanel } from './components/OfflinePanel';
-import { useOfflineAutoUpdate, useSavedAreas } from './hooks/useOffline';
-import { canLocate, currentPosition, onBackButton, type PositionFailure } from './lib/device';
+import { OfflineBadge, OfflinePanel } from './components/OfflinePanel';
+import { useNationwide, useOfflineUpdates, useSurroundings } from './hooks/useOffline';
+import { canLocate, currentPosition, onBackButton, onReconnect, type PositionFailure } from './lib/device';
 import { isNativeApp } from './lib/platform';
 
 function geoErrorText(err: PositionFailure): string {
@@ -71,8 +70,6 @@ function useDebounced<T>(value: T, ms: number): T {
 
 export function App() {
   const hash = useMemo(readHash, []);
-  // Read before the settings are first saved: a first visit can start on the daily files.
-  const firstVisit = useMemo(() => !hasSavedSettings(), []);
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [filters, setFilters] = useState<Filters>(loadFilters);
   const [observer, setObserver] = useState<Observer>(
@@ -99,12 +96,14 @@ export function App() {
   const mapApi = useRef<MapApi | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const loadedAt = useRef<LatLon | null>(null);
+  /** Whether the last search failed, for want of a connection perhaps. */
+  const loadFailed = useRef(false);
   const [loadedCenter, setLoadedCenter] = useState<LatLon | null>(null);
   const [daily, setDaily] = useState<DailyStatus>({ state: 'checking' });
   /** Radius the last daily search covered, km (more than chosen when it widened). */
   const [dailySearchedKm, setDailySearchedKm] = useState<number | null>(null);
-  /** On a first visit, loading waits (briefly) to learn whether the daily files exist. */
-  const [booted, setBooted] = useState(!firstVisit);
+  /** On the demo by default, loading waits (briefly) to learn whether there are daily files to start on instead. */
+  const [booted, setBooted] = useState(settings.source !== 'demo' || settings.sourcePicked);
 
   // ---- persistence ------------------------------------------------------------
   useEffect(() => saveSettings(settings), [settings]);
@@ -120,26 +119,33 @@ export function App() {
   const observerRef = useRef(observer);
   observerRef.current = observer;
 
-  // Are the daily files there? On a first visit, start on them if so.
+  /** Notes the daily files, and moves on to them from the demo unless the user picked that. */
+  const foundDaily = useCallback((manifest: DailyManifest) => {
+    setDaily({ state: 'ready', manifest });
+    setSettings((s) => (s.source === 'demo' && !s.sourcePicked ? { ...s, source: 'daily' } : s));
+  }, []);
+
+  // Are the daily files there, on this device or on the site?
   useEffect(() => {
-    let done = false;
-    const boot = () => {
-      if (!done) setBooted(true);
-      done = true;
-    };
-    const timer = setTimeout(boot, 4000);
-    fetchDailyManifest()
-      .then((manifest) => {
-        setDaily({ state: 'ready', manifest });
-        if (firstVisit && !done) setSettings((s) => (s.source === 'demo' ? { ...s, source: 'daily' } : s));
-      })
-      .catch((e: DailyDataError) => setDaily({ state: e.kind === 'missing' ? 'missing' : 'error' }))
+    const timer = setTimeout(() => setBooted(true), 4000);
+    dailyManifest()
+      .then(foundDaily, (e: DailyDataError) => setDaily({ state: e.kind === 'missing' ? 'missing' : 'error' }))
       .finally(() => {
         clearTimeout(timer);
-        boot();
+        setBooted(true);
       });
     return () => clearTimeout(timer);
   }, []);
+
+  // With no signal at the start they were not found: look again when it is back, and once they are on this device.
+  const { cells: keptCells } = useNationwide();
+  const keptVersion = keptCells?.version;
+  useEffect(() => {
+    if (daily.state === 'ready' || daily.state === 'checking') return;
+    const look = () => void dailyManifest().then(foundDaily, () => {});
+    if (keptVersion) look();
+    return onReconnect(look);
+  }, [daily.state, keptVersion]);
 
   // ---- loading ------------------------------------------------------------------
   // What to download from OpenCelliD; applied after a pause so a few quick taps cost one reload.
@@ -151,6 +157,7 @@ export function App() {
       const ac = new AbortController();
       abortRef.current = ac;
       loadedAt.current = center;
+      loadFailed.current = false;
       setLoadedCenter(center);
       setError(null);
       const radiusM = settings.radiusKm * 1000;
@@ -208,6 +215,7 @@ export function App() {
         }
       } catch (e) {
         if ((e as Error).name === 'AbortError') return;
+        loadFailed.current = true;
         setRawTowers([]);
         setNotes([]);
         setError((e as Error).message);
@@ -240,6 +248,9 @@ export function App() {
     if (booted) load(loadedAt.current ?? observer);
   }, [load, booted]);
 
+  // A search that failed is tried again when the connection is back.
+  useEffect(() => onReconnect(() => loadFailed.current && loadedAt.current && void load(loadedAt.current)), [load]);
+
   const moveObserver = useCallback(
     (o: Observer, opts: { fly?: boolean; reload?: boolean } = {}) => {
       setObserver(o);
@@ -248,9 +259,6 @@ export function App() {
     },
     [load],
   );
-
-  const savedAreas = useSavedAreas();
-  const offlineUpdating = useOfflineAutoUpdate(settings.offlineUpdates);
 
   const locate = useCallback(() => {
     if (!canLocate()) {
@@ -327,6 +335,28 @@ export function App() {
   /** Radius of the current search, km. */
   const searchKm = settings.source === 'daily' ? (dailySearchedKm ?? settings.dailyRadiusKm) : settings.radiusKm;
   const searchHere = settings.source !== 'csv' && loadedCenter !== null && distanceM(mapCenter, loadedCenter) > searchKm * 1000 * 0.6;
+
+  // Keeping what the app needs with no signal waits for the first search, terrain and all, so as
+  // not to slow it down; but not for long.
+  const [settled, setSettled] = useState(false);
+  const quiet = booted && loadedCenter !== null && !loading && terrain.phase !== 'checking';
+  useEffect(() => {
+    if (settled) return;
+    const timer = setTimeout(() => setSettled(true), quiet ? 1500 : 20_000);
+    return () => clearTimeout(timer);
+  }, [settled, quiet]);
+  useOfflineUpdates(settings.offlineUpdates, settled, observer);
+  useSurroundings(loadedCenter, searchKm, quiet && settings.offlineUpdates !== 'manual' && settings.source !== 'demo');
+
+  // Newer towers have arrived on this device: show them, unless the user is busy with one of the old.
+  const refreshedFor = useRef<string | null>(null);
+  const newer = keptCells?.complete && daily.manifest && keptCells.version > daily.manifest.version ? keptCells.version : null;
+  useEffect(() => {
+    if (!newer || refreshedFor.current === newer || settings.source !== 'daily') return;
+    if (loading || selectedId || compassOpen || !loadedAt.current) return;
+    refreshedFor.current = newer;
+    load(loadedAt.current);
+  }, [newer, settings.source, loading, selectedId, compassOpen, load]);
 
   // A daily search widens when nothing passes the filters. When the filters change so that
   // nothing passes any more, carry on widening from the radius already searched.
@@ -453,16 +483,11 @@ export function App() {
               onReload={() => load(mapApi.current?.getCenter() ?? observer)}
             />
           </Section>
-          <Section
-            title="Offline"
-            defaultOpen={false}
-            badge={offlineUpdating ? <span class="spinner" /> : savedAreas.length ? <span class="badge">{savedAreas.length}</span> : undefined}
-          >
+          <Section title="Offline" defaultOpen={false} badge={<OfflineBadge />}>
             <OfflinePanel
               observer={observer}
               source={settings.source}
               policy={settings.offlineUpdates}
-              updating={offlineUpdating}
               onPolicy={(offlineUpdates) => patchSettings({ offlineUpdates })}
               onShow={(a) => moveObserver({ lat: a.center.lat, lon: a.center.lon, kind: 'search', label: a.label })}
               onUseDaily={() => patchSettings({ source: 'daily' })}
@@ -493,6 +518,7 @@ export function App() {
               bestId={best?.tower.id ?? null}
               terrainPhase={terrain.phase}
               terrainChecked={terrain.checked}
+              terrainMissing={terrain.missing}
               onSort={(towerSort) => patchSettings({ towerSort })}
               onSelect={selectFromList}
             />

@@ -1,19 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { dataKind, savedCopyFetch } from '../../src/lib/data-fetch';
 import { OFFLINE_CACHE } from '../../src/lib/offline-store';
-import { TERRAIN_TILES } from '../../src/providers/terrain-tiles';
 import { FakeCacheStorage } from '../fakes/caches';
 
 const SITE = 'https://site.test/app/';
 const TILE = `${SITE}ocid/t/159/-420.csv.gz`;
 const MANIFEST = `${SITE}ocid/manifest.json`;
-const TERRAIN = `${TERRAIN_TILES}/11/420/780.png`;
 
 describe('which requests saved areas answer', () => {
   it('tells tiles and manifests from everything else', () => {
     expect(dataKind(`${TILE}?v=20261217T120500Z`, 'GET', SITE)).toBe('tile');
     expect(dataKind(`${SITE}osm/t/159/-420.json?v=1`, 'GET', SITE)).toBe('tile');
-    expect(dataKind(TERRAIN, 'get', SITE)).toBe('tile');
+    expect(dataKind(TILE, 'get', SITE)).toBe('tile');
+    expect(dataKind(`${SITE}ocid/p/7/-21.0123456789ab.gz`, 'GET', SITE)).toBeNull();
     expect(dataKind(MANIFEST, 'GET', SITE)).toBe('manifest');
     expect(dataKind(`${SITE}osm/manifest.json?t=1`, 'GET', SITE)).toBe('manifest');
     expect(dataKind(TILE, 'POST', SITE)).toBeNull();

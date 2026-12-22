@@ -409,6 +409,12 @@ input[type='checkbox'] {
   font-weight: 700;
 }
 
+.badge.ready {
+  background: transparent;
+  border: 1px solid currentColor;
+  color: var(--good);
+}
+
 .tag {
   display: inline-block;
   padding: 0 6px;
@@ -2241,12 +2247,20 @@ input[type='checkbox'] {
   margin: 4px 0;
 }
 
-.save-area {
+.save-area,
+.all-towers {
   display: grid;
   gap: 6px;
 }
 
-.save-area .btn.primary {
+/* The grid's gap does it, as margins do not collapse in one. */
+.save-area > h3,
+.all-towers > h3 {
+  margin: 0;
+}
+
+.save-area > .btn,
+.all-towers > .btn {
   justify-self: start;
 }
 

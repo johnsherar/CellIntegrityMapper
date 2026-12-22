@@ -1,16 +1,16 @@
 /**
- * Fetches the app's data files as the service worker does on the web (src/service-worker.js):
- * tiles of saved areas from the device first, the daily and mast manifests from the network
- * first, and the saved copies whenever the network fails. The apps have no service worker,
- * so this is what serves saved areas there; in a browser the worker usually answers first,
- * and this changes nothing.
+ * Fetches the site's cell and mast tiles as the service worker does on the web
+ * (src/service-worker.js): tiles of saved areas from the device first, the manifests from
+ * the network first, and the saved copies whenever the network fails. The apps have no
+ * service worker, so this is what serves saved areas there; in a browser the worker
+ * usually answers first, and this changes nothing. Once the device keeps every tower
+ * (nationwide.ts), searches no longer come here. Terrain has its own way (viewed-terrain.ts).
  *
- * - Daily cell tiles, mast tiles and terrain tiles: the saved copy of that very file (they
- *   never change), else the network, else any saved version of the tile.
+ * - Daily cell tiles and mast tiles: the saved copy of that very file (they never change),
+ *   else the network, else any saved version of the tile.
  * - The manifests: the network, if it answers within a few seconds, else the saved copy.
  * - Anything else goes straight to the network.
  */
-import { TERRAIN_TILES } from '../providers/terrain-tiles';
 import { OFFLINE_CACHE, offlineStore, type Store, type StoreCache } from './offline-store';
 import { dataSiteBase } from './platform';
 
@@ -21,7 +21,6 @@ export type DataKind = 'tile' | 'manifest' | null;
 /** What a request is to the saved areas: a tile, a manifest, or neither. */
 export function dataKind(url: string, method: string, base: string): DataKind {
   if (method.toUpperCase() !== 'GET') return null;
-  if (url.startsWith(`${TERRAIN_TILES}/`)) return 'tile';
   if (!url.startsWith(base)) return null;
   const path = url.slice(base.length).split('?')[0];
   if (path === 'ocid/manifest.json' || path === 'osm/manifest.json') return 'manifest';
@@ -93,5 +92,5 @@ export function savedCopyFetch(envOverrides: Partial<DataFetchEnv> = {}): typeof
   };
 }
 
-/** The app's fetch for daily, mast and terrain files. */
+/** The app's fetch for daily and mast files. */
 export const dataFetch: typeof fetch = savedCopyFetch();

@@ -4,6 +4,7 @@ import { clearOpenCellIdCache } from '../providers/opencellid';
 import { DAILY_RADII_KM, dataDate, WIDEN_STEPS_KM, type DailyStatus } from '../providers/daily';
 import { ALL_GENERATIONS } from '../lib/filters';
 import { GENERATION_LABEL } from '../lib/bands';
+import { useNationwide } from '../hooks/useOffline';
 import { Chip, Field, Icon, NumberInput, Segmented } from './ui';
 
 interface Props {
@@ -39,21 +40,25 @@ const STALE_DAYS = 3;
 const listKm = (ks: number[]) => (ks.length > 1 ? `${ks.slice(0, -1).join(', ')}, then ${ks.at(-1)}` : String(ks[0]));
 
 function DailyNote({ daily }: { daily: DailyStatus }) {
+  const { cells, siteDate } = useNationwide();
   if (daily.state === 'checking') return <p class="note">Checking this site for daily files…</p>;
   if (daily.state === 'ready' && daily.manifest) {
     const m = daily.manifest;
     const when = new Date(dataDate(m));
-    const days = Math.floor((Date.now() - when.getTime()) / 86_400_000);
+    // A copy on this device ages between its updates: whether the daily job runs shows on the site.
+    const site = cells?.version === m.version ? siteDate : dataDate(m);
+    const days = site ? Math.floor((Date.now() - Date.parse(site)) / 86_400_000) : 0;
     return (
       <>
         <p class="note">
           OpenCelliD's country files{m.label ? ` for ${m.label}` : ''}, downloaded{' '}
           {when.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })} by this site's daily job: no key
           and no request limits. {m.cells.toLocaleString()} cells; cells not seen for 18 months are left out.
+          {cells?.complete && ' They are all on this device, so searches need no connection.'}
         </p>
         {days > STALE_DAYS && (
           <p class="note warn">
-            These files are {days} days old, so the daily job may have stopped. GitHub pauses scheduled jobs after 60 days without
+            This site's files are {days} days old, so the daily job may have stopped. GitHub pauses scheduled jobs after 60 days without
             changes to the repository; re-enable it on the repository's Actions tab.
           </p>
         )}
@@ -96,7 +101,7 @@ export function SourcePanel(props: Props) {
 
   return (
     <div class="source">
-      <Segmented label="Data source" value={s.source} options={SOURCES} onChange={(v) => onChange({ source: v })} />
+      <Segmented label="Data source" value={s.source} options={SOURCES} onChange={(v) => onChange({ source: v, sourcePicked: true })} />
 
       {s.source === 'daily' && (
         <>

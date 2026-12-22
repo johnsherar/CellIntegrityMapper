@@ -1,9 +1,11 @@
 // Cuts OpenCelliD country exports (e.g. 310.csv.gz) into small map tiles that the app
 // downloads from its own site, so it needs no API key and has no request limits:
 //
-//   <out>/manifest.json            what is there: date, files, cells per tile
-//   <out>/t/<row>/<col>.csv.gz     the cells of one 0.25° × 0.25° square
-//   <out>/README.txt               credit, license and the changes made
+//   <out>/manifest.json              what is there: date, files, cells per tile, packs
+//   <out>/t/<row>/<col>.csv.gz       the cells of one 0.25° × 0.25° square
+//   <out>/p/<row>/<col>.<hash>.gz    the same cells, 20 × 20 squares to a file, for keeping
+//                                    all of them on a phone (scripts/packs.mjs)
+//   <out>/README.txt                 credit, license and the changes made
 //
 // Usage: node scripts/build-ocid-tiles.mjs <input dir> <output dir> [--label "United States"]
 //
@@ -14,6 +16,7 @@ import { createGunzip, gzipSync } from 'node:zlib';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { encodeCells, writePacks } from './packs.mjs';
 
 /** Tile size in degrees: about 28 km north–south and 21 km east–west in the middle of the US. */
 export const TILE_DEG = 0.25;
@@ -30,7 +33,7 @@ export const ATTRIBUTION = {
   source: 'https://opencellid.org',
   license: 'https://creativecommons.org/licenses/by-sa/4.0/',
   changes:
-    'Split into 0.25° map tiles; NB-IoT rows and the changeable, created and averageSignal columns removed; coordinates rounded to 5 decimal places.',
+    'Split into 0.25° map tiles; NB-IoT rows and the changeable, created and averageSignal columns removed; coordinates rounded to 5 decimal places. The packs hold the same cells by column, with "updated" rounded down to the day.',
 };
 
 const INT = /^-?\d+$/;
@@ -159,11 +162,13 @@ export async function buildTiles({ inDir, outDir, label = '', now = new Date(), 
   let cells = 0;
   let bytes = 0;
   const keys = [...tiles.keys()].sort();
+  const packed = new Map();
   for (const key of keys) {
     const list = tiles.get(key);
     // Sorted rows (by radio, then network) compress well.
     list.sort();
     const [row, col] = key.split('/');
+    packed.set(key, encodeCells(list, Number(row), Number(col), TILE_DEG));
     mkdirSync(join(outDir, 't', row), { recursive: true });
     const gz = gzipSync(`${header}\n${list.join('\n')}\n`, { level: 9 });
     writeFileSync(join(outDir, 't', row, `${col}.csv.gz`), gz);
@@ -171,6 +176,7 @@ export async function buildTiles({ inDir, outDir, label = '', now = new Date(), 
     cells += list.length;
     bytes += gz.length;
   }
+  const packs = writePacks(outDir, packed);
 
   const manifest = {
     format: FORMAT,
@@ -185,6 +191,7 @@ export async function buildTiles({ inDir, outDir, label = '', now = new Date(), 
     mccs: [...mccs].sort((a, b) => a - b),
     files,
     attribution: ATTRIBUTION,
+    packs,
     tiles: counts,
   };
   writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(manifest));
@@ -200,10 +207,15 @@ export async function buildTiles({ inDir, outDir, label = '', now = new Date(), 
       `Files: manifest.json lists every tile; t/<row>/<col>.csv.gz holds the cells with`,
       `row = floor(lat / ${TILE_DEG}) and col = floor(lon / ${TILE_DEG}). Columns: ${header}.`,
       `"updated" is when OpenCelliD last saw the cell, in seconds since 1970 (UTC).`,
+      `p/<row>/<col>.<hash>.gz holds the tiles of a square of ${packs.side} × ${packs.side}, by column; scripts/packs.mjs in the`,
+      `project's repository describes the layout.`,
       '',
     ].join('\n'),
   );
-  log(`${cells.toLocaleString('en-US')} cells in ${keys.length.toLocaleString('en-US')} tiles, ${(bytes / 1e6).toFixed(1)} MB`);
+  log(
+    `${cells.toLocaleString('en-US')} cells in ${keys.length.toLocaleString('en-US')} tiles, ${(bytes / 1e6).toFixed(1)} MB; ` +
+      `${Object.keys(packs.files).length} packs, ${(packs.bytes / 1e6).toFixed(1)} MB`,
+  );
   return manifest;
 }
 
@@ -228,7 +240,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         [
           '### OpenCelliD daily files',
           '',
-          `${m.cells.toLocaleString('en-US')} cells in ${Object.keys(m.tiles).length.toLocaleString('en-US')} map tiles (${(m.bytes / 1e6).toFixed(1)} MB).`,
+          `${m.cells.toLocaleString('en-US')} cells in ${Object.keys(m.tiles).length.toLocaleString('en-US')} map tiles (${(m.bytes / 1e6).toFixed(1)} MB), and in ${Object.keys(m.packs.files).length} packs (${(m.packs.bytes / 1e6).toFixed(1)} MB).`,
           '',
           '| File | Downloaded | Rows | Kept |',
           '| --- | --- | ---: | ---: |',

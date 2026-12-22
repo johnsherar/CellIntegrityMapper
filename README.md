@@ -11,9 +11,10 @@ downloads OpenCelliD's country files and publishes them with the site, so the ap
 show real towers with no API key and no request limits. Every other data service it
 calls allows cross-origin requests from the browser.
 
-It also works with no signal. After the first visit the app opens offline, and **Save
-this area** keeps the towers, masts and terrain around a place on the device; saved
-areas update themselves whenever there is a connection. See [Offline use](#offline-use).
+It also works with no signal. The first time it opens, the app starts keeping every US
+tower and mast on the device by itself (about 9 MB), along with the terrain of the places
+you view, and it refreshes the towers weekly when there is a connection. See
+[Offline use](#offline-use).
 
 It also comes as an Android app and an iOS app, built from the same code. See
 [Android and iOS apps](#android-and-ios-apps).
@@ -29,8 +30,8 @@ It also comes as an Android app and an iOS app, built from the same code. See
 - **Data sources**
   - **Daily files** (the default once they are set up): OpenCelliD's country files for
     the United States, downloaded once a day by this site's own workflow and published
-    with it in small map tiles. No key and no request limits, and the search radius goes
-    up to 100 km. If no tower within your radius passes the filters, the search widens
+    with it. No key and no request limits, no connection needed once the app has its copy
+    of them, and a search radius of up to 100 km. If no tower within your radius passes the filters, the search widens
     to 25, 50, then 100 km and says so; untick **Search wider when nothing matches** to
     keep to your radius. Setup and details: [Daily files](#daily-files).
   - **Demo**: simulated towers with fictional carriers, available anywhere with no setup.
@@ -99,9 +100,9 @@ It also comes as an Android app and an iOS app, built from the same code. See
   - To aim at something other than a tower, right-click or long-press the map (**Aim
     antenna at this point**), or use **Aim antenna here** on a mapped OpenStreetMap mast.
   - Without a compass sensor (on a desktop, for example) a heading slider stands in for it.
-- **Offline use**: install the app and save the areas you need, and towers, coverage, the
-  terrain-aware ranking, place search and the compass work with no signal. Details:
-  [Offline use](#offline-use).
+- **Offline use**: the app keeps every US tower on the device, with nothing to save by
+  hand, so towers, coverage, ranking, place search and the compass work anywhere in the
+  country with no signal. Details: [Offline use](#offline-use).
 - **Android and iOS apps**: the same app with the phone's own location, compass,
   vibration and keep-screen-on features. Details: [Android and iOS apps](#android-and-ios-apps).
 
@@ -136,12 +137,12 @@ The figures the app shows are estimates. Check them on site before you rely on t
   [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles), Mapzen's open
   terrain dataset, read as zoom-11 "Terrarium" PNG tiles: about 60 m per pixel, made in
   the US from the USGS's 10 m 3DEP model. The app decodes them itself, so there is no
-  elevation API, key or request quota; tiles are cached, and ranking the towers around
-  you usually takes a handful of them, about 100 KB each. It is a bare-earth model: hills and ridges
+  elevation API, key or request quota; tiles stay on the device, and ranking the towers
+  around you usually takes a handful of them, about 100 KB each. It is a bare-earth model: hills and ridges
   are in it, buildings and trees are not, and seas count as sea level. The result
   depends on your antenna height (set it under **Compass settings**); tower heights are
-  rarely known and default to 30 m. If the tiles cannot be reached, the ranking leaves
-  terrain out and says so.
+  rarely known and default to 30 m. Where the tiles are not on the device and cannot be
+  reached, the ranking leaves terrain out and says so.
 - **Compass.** Phone magnetometers are easily thrown off by nearby metal, magnets, cars
   and the antenna itself. Calibrate (figure-eight motion), stand away from metal, then
   confirm against a known landmark or a hand-held compass.
@@ -150,7 +151,8 @@ The figures the app shows are estimates. Check them on site before you rely on t
 
 The deploy workflow (`.github/workflows/deploy-pages.yml`) downloads OpenCelliD's
 per-country exports once a day and publishes them with the app under `ocid/`. The app
-then loads only the map tiles around each search from this same site.
+keeps a copy of them all on the device (see [Offline use](#offline-use)). Until that has
+arrived, it loads the map tiles around each search from this same site.
 
 **One-time setup:** add your OpenCelliD key as a repository secret. On GitHub: the
 repository's **Settings → Secrets and variables → Actions → New repository secret**,
@@ -169,8 +171,13 @@ How it works:
 - **Tiles.** `scripts/build-ocid-tiles.mjs` cuts the cells into 0.25° tiles
   (`ocid/t/<row>/<col>.csv.gz`, with `row = floor(lat / 0.25)` and
   `col = floor(lon / 0.25)`) and writes `ocid/manifest.json`, which lists every tile with
-  its cell count. The US set is a few million cells; each run's summary lists the cells,
-  tiles and total size. A 12 km search loads a handful of tiles.
+  its cell count. The US set is about 717,000 cells in 7,900 tiles; each run's summary
+  lists the cells, tiles and total size. A 12 km search loads a handful of tiles.
+- **Packs.** The script writes the same cells a second time for devices to keep: 67 files
+  of 5° squares (`ocid/p/<row>/<col>.<hash>.gz`), 6.7 MB in all, listed in the manifest.
+  A pack holds the 400 tiles of its square and is named by its content, so an update
+  downloads only the packs that changed. The masts below are packed the same way (100
+  files, 2 MB). `scripts/packs.mjs` describes the format.
 - **Published with the site, not committed.** The tiles go into the Pages deployment
   rather than into the repository: tens of megabytes of new data every day would grow
   the git history by gigabytes a year, and GitHub refuses files over 100 MB.
@@ -182,8 +189,8 @@ How it works:
   re-enable the workflow on the **Actions** tab.
 - **Licence.** The data is © OpenCelliD, CC BY-SA 4.0, and so are the tiles. The map
   credits it, and `ocid/README.txt` and the manifest list what was changed: split into
-  tiles, NB-IoT rows and three unused columns removed, coordinates rounded to 5 decimal
-  places.
+  tiles and packs, NB-IoT rows and three unused columns removed, coordinates rounded to 5
+  decimal places.
 - **OpenStreetMap masts, weekly.** The same workflow keeps a copy of the communication
   masts and towers mapped in OpenStreetMap for the US and its territories, in 28 boxes,
   from the Overpass API. It needs no key. Each run downloads only the boxes more than
@@ -218,8 +225,26 @@ node scripts/download-masts.mjs osm-raw && node scripts/build-mast-tiles.mjs osm
 
 ## Offline use
 
-The app is meant for places where the signal is poor, so it works without one.
+The app is meant for places where the signal is poor, so it works without one. The
+**Offline** panel shows what is on the device.
 
+- **Every tower, by itself.** The first time the app opens, it downloads the whole US set
+  of cells and masts in the background, once the first search is done: about 9 MB,
+  starting with the squares nearest you. A download cut short carries on when the
+  connection is back. From then on searches read the towers from the device, with or
+  without signal, and make no request for them. Set **Daily files** as the data source.
+- **Updates.** While the app is open and has a connection, it brings the copy up to date:
+  **Weekly**, the default, once the site's data is a week newer; **Daily**, each day's
+  cells (up to 7 MB a day); **When I ask**, only when you tap **Update now**, which works
+  at any time. The old copy stays in use until the new one is complete. With the phone's
+  Data Saver on, the app downloads nothing until you ask.
+- **Terrain, where you have been.** The terrain tiles of the whole country would take
+  about 4 GB, so the app keeps the ones your searches use, and those within 12 to 25 km
+  of each search, up to 200 MB. Past that, the ones unused for longest go. Somewhere you
+  have not looked at yet, with no signal, the ranking leaves hills out and says so.
+- **Save this area** keeps the terrain within 12, 25, 50 or 100 km of the current
+  location, for a trip to a place you have not viewed. It stays until you delete the
+  area. If the towers are not on the device yet, the area keeps its own until they are.
 - **Opens with no signal.** After the first visit, a service worker keeps the app's own
   files on the device (about 2 MB, the place list included), so it opens and runs
   offline. Pages still come from the network when it answers within 4 seconds, so a new
@@ -228,40 +253,29 @@ The app is meant for places where the signal is poor, so it works without one.
   panel, or **Install app** / **Add to Home screen** in the browser's menu (Chrome, Edge,
   Samsung Internet). On iPhone and iPad, open the site in Safari and tap **Share → Add to
   Home Screen**.
-- **Save this area** (in the **Offline** panel) keeps what a search needs within 12, 25,
-  50 or 100 km of the current location: the daily cell tiles, the OpenStreetMap mast
-  tiles and the terrain tiles. The panel estimates the size before you save. With
-  **Daily files** as the data source, towers, coverage, the terrain-aware ranking and the
-  compass then work in that area with no signal. Areas can overlap; files they share are
-  kept once, and deleting an area removes only the files no other area uses.
-- **Updates.** Saved areas update themselves while the app is open and has a connection
-  (but not when the browser asks to save data): **Weekly**, the default, fetches new
-  files once they are a week newer; **Daily** fetches each day's build; **When I ask**
-  waits for **Update**. A file that failed to download is fetched at the next chance, and
-  a file already on the device is not downloaded again.
 - **Place search.** ZIP codes and "City, ST" are looked up in a list built into the app:
   32,000 US places and 34,000 ZIP codes from the US Census Bureau's 2024 gazetteer files.
   Without signal, other searches get the closest matches from that list. Coordinates work
   anywhere.
-- **Storage.** Saved areas are kept in the browser's storage for this site. The app asks
-  the browser to keep them for good, which it usually allows for installed apps;
-  otherwise it may clear them when the device runs low on space. On iPhone and iPad,
-  Safari can delete a website's data after seven days of use without a visit to it;
-  apps added to the Home Screen keep theirs, so add it there before relying on saved
-  areas.
+- **Storage.** All of this is kept in the browser's storage for this site. Installed, the
+  app asks the browser to keep it for good, which it usually allows; otherwise the
+  browser may clear it when the device runs low on space, and the app downloads it again.
+  On iPhone and iPad, Safari can delete a website's data after seven days of use without
+  a visit to it; apps added to the Home Screen keep theirs, so add it there before
+  relying on it.
 - **Not offline:** the basemap (streets, topography, imagery), the address search and the
-  OpenCelliD API. Towers outside saved areas need a connection.
+  OpenCelliD API.
 
 ## Android and iOS apps
 
 The app also comes as an Android app and an iOS app: the web app inside a native shell,
 made with [Capacitor](https://capacitorjs.com/). Its own files are on the phone, so it
-always opens without signal, and saved areas live in the app's own storage rather than
-a browser's (iOS may still clear it if the phone runs out of space). It uses the
-phone's location, compass, vibration and keep-screen-on features directly, and Android's
-back button closes the compass and panels. Towers come from the same daily files and
-mast tiles as the website, and **Save this area** and its updates work as described in
-[Offline use](#offline-use).
+always opens without signal, and the towers and terrain it keeps live in the app's own
+storage rather than a browser's (iOS may still clear it if the phone runs out of space).
+It uses the phone's location, compass, vibration and keep-screen-on features directly,
+and Android's back button closes the compass and panels. Towers come from the same daily
+files and masts as the website: open the app once with a connection, and it downloads
+them all and keeps them up to date as described in [Offline use](#offline-use).
 
 ### Android
 
@@ -275,15 +289,15 @@ Install the latest build on the phone:
    may offer to scan the app first.
 3. Open **Cell Mapper** and allow location when asked.
 
-New builds install over the old one as updates and keep saved areas.
+New builds install over the old one as updates and keep the data on the phone.
 `.github/workflows/apps.yml` builds one whenever a push to `main` changes the app and
 publishes it in the release
 [android-latest](https://github.com/johnsherar/CellIntegrityMapper/releases/tag/android-latest).
 Every build is signed with the same key, which the first build made and keeps in the
 draft release `android-signing-key`. Only people with write access to the repository can
 see drafts. **Keep that draft.** Android installs an update only if it has the same
-signature. With a new key, every phone must uninstall the app, and lose its saved
-areas, before installing the next build.
+signature. With a new key, every phone must uninstall the app, and lose the data it
+keeps, before installing the next build.
 
 From 2027, Google is rolling out a rule, country by country, that apps installed on
 certified Android phones must come from a verified developer, even outside Google
@@ -418,24 +432,26 @@ use, run your own tile and geocoding servers or use a commercial provider.
 ```
 src/
   app.tsx              app state, data loading, layout
-  service-worker.js    keeps the app and saved areas for offline use (built to dist/sw.js)
+  service-worker.js    opens the app with no signal (built to dist/sw.js)
   map/                 Leaflet map, tower icons, signal heatmap layer
   components/          sidebar panels, tower details, legend, compass, path profile,
                        offline panel
   hooks/               device-orientation (compass), terrain-aware ranking and
-                       saved-area update hooks
+                       offline update hooks
   lib/                 geodesy, band tables, cell IDs, propagation model, filters,
                        orientation maths, magnetic declination, link analysis and
-                       terrain diffraction, tower ranking, saved offline areas, install,
-                       the phone's features (browser APIs, or plugins in the apps)
+                       terrain diffraction, tower ranking, the copy of every tower on
+                       the device, terrain of viewed places, saved areas, install, the
+                       phone's features (browser APIs, or plugins in the apps)
   providers/           daily files, demo, OpenCelliD, CSV, OSM, geocoding, elevation,
                        offline place search
   state/               settings persistence and URL hash
 public/places/         the offline place and ZIP code list
 public/icons/          app icons
 android/, ios/         the Android and iOS apps (Capacitor projects; capacitor.config.ts)
-scripts/               daily cell and weekly mast downloads and tile builders, the
-                       service worker, place list and icon builders, operator-name table
+scripts/               daily cell and weekly mast downloads, tile and pack builders,
+                       the service worker, place list and icon builders, operator-name
+                       table
 tests/unit/            Vitest unit tests
 tests/e2e/             Playwright browser tests
 tests/fakes/           stand-ins for OpenCelliD, the daily files, terrain and the

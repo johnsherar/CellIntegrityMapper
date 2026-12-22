@@ -4,9 +4,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { downloadMasts, mastQuery, slimElement, US_BOXES } from '../../scripts/download-masts.mjs';
 import { buildMastTiles, TILE_DEG } from '../../scripts/build-mast-tiles.mjs';
-import { loadStructures, overpassQuery, resetMastCache } from '../../src/providers/osm';
+import { loadStructures, overpassQuery, parseOverpass, resetMastCache } from '../../src/providers/osm';
+import { packKeyOf, tileLines } from '../../src/lib/packs';
 import { destination } from '../../src/lib/geo';
 
 const dirs = [];
@@ -268,6 +270,19 @@ describe('build-mast-tiles and the app', () => {
     const [row, col] = key(near).split('/');
     const tile = JSON.parse(readFileSync(join(out, 't', row, `${col}.json`), 'utf8'));
     expect(tile.elements[0]).toMatchObject({ type: 'node', id: 1 });
+
+    // The packs hold the same masts, for keeping them all on a phone.
+    for (const p of [near, far]) {
+      const [hash, bytes] = m.packs.files[packKeyOf(key(p), m.packs.side)];
+      const pack = readFileSync(join(out, 'p', `${packKeyOf(key(p), m.packs.side)}.${hash}.gz`));
+      expect(pack).toHaveLength(bytes);
+      const packed = parseOverpass({ elements: JSON.parse(tileLines(gunzipSync(pack).toString(), key(p))) });
+      const [r, c] = key(p).split('/');
+      const tiled = parseOverpass(JSON.parse(readFileSync(join(out, 't', r, `${c}.json`), 'utf8')));
+      const metre = (s) => ({ ...s, lat: Number(s.lat.toFixed(5)), lon: Number(s.lon.toFixed(5)) });
+      expect(packed.map(metre)).toEqual(tiled.map(metre));
+      expect(packed).toHaveLength(1);
+    }
   });
 
   it('refuses a download with no boxes', () => {

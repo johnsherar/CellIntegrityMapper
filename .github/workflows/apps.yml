@@ -115,9 +115,9 @@ jobs:
             --title "Cell Mapper for Android, build ${{ github.run_number }}" \
             --notes "The newest build of the Android app, made from commit ${GITHUB_SHA::7}.
 
-          **To install:** on the phone, download cell-mapper.apk below and open it. The first time, Android asks you to allow installing apps from your browser or Files app. Later builds install over it as updates and keep your saved areas.
+          **To install:** on the phone, download cell-mapper.apk below and open it. The first time, Android asks you to allow installing apps from your browser or Files app. Later builds install over it as updates and keep the data on your phone.
 
-          The app reads the same daily cell files and mast tiles as the website, and keeps saved areas on the phone for use without signal."
+          The first time it opens with a connection, the app downloads every US cell and mast from the website's daily files (about 9 MB), so searches work anywhere in the US without signal. It updates them weekly, while it is open and has a connection."
 
   ios:
     # Capacitor 9 needs Xcode 27; this image has it.

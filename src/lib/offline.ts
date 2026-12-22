@@ -1,17 +1,22 @@
 /**
- * Saved offline areas. Saving an area downloads the daily cell tiles, mast tiles and
- * terrain tiles around a point onto the device (Cache Storage in a browser, IndexedDB in
- * the apps: src/lib/offline-store.ts), where the service worker (src/service-worker.js)
- * and the app's own data fetch (src/lib/data-fetch.ts) find them when the network cannot
- * answer, so the app works there with no signal. Each area remembers the files it saved:
- * an update fetches the newest versions and drops the old ones, and deleting an area keeps
- * the files another area still uses.
+ * Saved offline areas. The app keeps every tower and mast by itself (nationwide.ts), and
+ * the terrain of places already viewed (viewed-terrain.ts); saving an area adds the
+ * terrain around a point ahead of time. Until all the towers are on the device, or where
+ * the site has no packs of them, an area holds its own towers and masts as well, so that
+ * it works with no signal either way.
+ *
+ * The files are kept on the device (Cache Storage in a browser, IndexedDB in the apps:
+ * offline-store.ts), where the app finds them when the network cannot answer. Each area
+ * remembers the files it saved: an update fetches the newest versions and drops those no
+ * longer needed, and deleting an area keeps the files another area still uses.
  */
 import type { LatLon, OfflineUpdates } from '../types';
 import { dailyManifestUrl, dailyTiles, dailyTileUrl, fetchDailyManifest, type DailySourceOptions } from '../providers/daily';
 import { fetchMastManifest, mastManifestUrl, mastsCover, mastTilesAround, mastTileUrl, type MastSourceOptions } from '../providers/osm';
-import { terrainTilesAround, terrainTileUrl } from '../providers/elevation';
+import { terrainTilesAround, terrainTileUrl } from '../providers/terrain-tiles';
+import { cellsKept, mastsKept } from './nationwide';
 import { OFFLINE_CACHE, offlineStore, type Store, type StoreCache } from './offline-store';
+import { VIEWED_CACHE } from './viewed-terrain';
 
 export { OFFLINE_CACHE } from './offline-store';
 export const AREA_RADII_KM = [12, 25, 50, 100];
@@ -45,9 +50,9 @@ export interface AreaPlan {
   center: LatLon;
   radiusKm: number;
   label: string;
-  /** The daily cell files, or null where this site has none. */
+  /** The area's own daily cell files: null when the device keeps them all, or the site has none. */
   cells: AreaData | null;
-  /** The weekly masts, or null where this site has none for the area. */
+  /** The area's own weekly masts: null when the device keeps them all, or the site has none here. */
   masts: AreaData | null;
   terrainTiles: number;
   files: PlannedFile[];
@@ -74,6 +79,8 @@ export interface OfflineEnv {
   fetchImpl: typeof fetch;
   daily?: DailySourceOptions;
   masts?: MastSourceOptions;
+  /** Whether the device keeps every cell, and every mast, so that areas need not. */
+  kept(): { cells: boolean; masts: boolean };
   now(): Date;
 }
 
@@ -83,7 +90,13 @@ export const offlineSupported = () => offlineStore() !== null;
 const noStore: Store = { open: () => Promise.reject(new Error('This device cannot keep saved areas.')) };
 
 function defaultEnv(): OfflineEnv {
-  return { caches: offlineStore() ?? noStore, storage: localStorage, fetchImpl: (...a) => fetch(...a), now: () => new Date() };
+  return {
+    caches: offlineStore() ?? noStore,
+    storage: localStorage,
+    fetchImpl: (...a) => fetch(...a),
+    kept: () => ({ cells: cellsKept(), masts: mastsKept() }),
+    now: () => new Date(),
+  };
 }
 
 // ---- the list of areas ------------------------------------------------------------------
@@ -123,16 +136,20 @@ const newId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString
 
 // ---- planning ---------------------------------------------------------------------------
 
-/** The files an area needs, from the daily and mast manifests: fetched afresh with `force`. */
+/**
+ * The files an area needs. Its own towers and masts, if it needs any, come from the site's
+ * manifests: fetched afresh with `force`.
+ */
 export async function planArea(center: LatLon, radiusKm: number, label: string, env: OfflineEnv = defaultEnv(), force = false): Promise<AreaPlan> {
   const radiusM = radiusKm * 1000;
   const files: PlannedFile[] = [];
+  const kept = env.kept();
 
   const dailyOpts = { ...env.daily, fetchImpl: env.fetchImpl };
   let cells: AreaData | null = null;
   let daily = null;
   try {
-    daily = await fetchDailyManifest({ ...dailyOpts, force });
+    if (!kept.cells) daily = await fetchDailyManifest({ ...dailyOpts, force });
   } catch (e) {
     // A site with no daily files is fine; no connection is not.
     if ((e as { kind?: string }).kind === 'network') throw new Error('Could not reach this site to save the area. Check your connection.');
@@ -146,7 +163,7 @@ export async function planArea(center: LatLon, radiusKm: number, label: string, 
 
   const mastOpts = { ...env.masts, fetchImpl: env.fetchImpl };
   let masts: AreaData | null = null;
-  const mm = await fetchMastManifest({ ...mastOpts, force });
+  const mm = kept.masts ? null : await fetchMastManifest({ ...mastOpts, force });
   if (mm && mastsCover(mm, center)) {
     const keys = mastTilesAround(mm, center, radiusM);
     files.push({ url: mastManifestUrl(mastOpts), kind: 'manifest', estimate: 14 * Object.keys(mm.tiles).length });
@@ -179,11 +196,20 @@ export interface SaveOptions {
 const aborted = (e: unknown) => (e as Error)?.name === 'AbortError';
 
 /** Bytes kept for one file; 0 for a tile that no longer exists; null when it could not be downloaded. */
-async function keepFile(cache: StoreCache, f: PlannedFile, env: OfflineEnv, signal?: AbortSignal): Promise<number | null> {
+async function keepFile(cache: StoreCache, viewed: StoreCache, f: PlannedFile, env: OfflineEnv, signal?: AbortSignal): Promise<number | null> {
   if (f.kind !== 'manifest') {
     // Tiles never change under the same URL: one saved for another area will do.
     const have = await cache.match(f.url, { ignoreVary: true });
     if (have) return (await have.blob()).size;
+  }
+  if (f.kind === 'terrain') {
+    // So will one kept because the place was viewed; here it stays for as long as the area does.
+    const have = await viewed.match(f.url, { ignoreVary: true });
+    if (have) {
+      const size = (await have.clone().blob()).size;
+      await cache.put(f.url, have);
+      return size;
+    }
   }
   let res: Response;
   try {
@@ -204,6 +230,7 @@ export function saveArea(plan: AreaPlan, opts: SaveOptions = {}): Promise<SavedA
   return serial(async () => {
     const env = opts.env ?? defaultEnv();
     const cache = await env.caches.open(OFFLINE_CACHE);
+    const viewed = await env.caches.open(VIEWED_CACHE);
     const total = plan.files.length;
     const urls: string[] = [];
     let done = 0;
@@ -214,7 +241,7 @@ export function saveArea(plan: AreaPlan, opts: SaveOptions = {}): Promise<SavedA
       while (next < total) {
         const f = plan.files[next++];
         if (opts.signal?.aborted) throw new DOMException('Saving stopped.', 'AbortError');
-        const size = await keepFile(cache, f, env, opts.signal);
+        const size = await keepFile(cache, viewed, f, env, opts.signal);
         if (size === null) missing++;
         else if (size > 0) {
           bytes += size;
@@ -272,18 +299,20 @@ export async function updateArea(area: SavedArea, opts: Omit<SaveOptions, 'id'> 
 const age = (from: string | undefined, to: string | undefined) => (from && to ? Date.parse(to) - Date.parse(from) : Infinity);
 
 /**
- * Saved areas with newer files on the site, by the policy: "daily" takes every new build
- * of the daily files, "weekly" one a week old or more; new masts count once their newest
- * download is a week newer, and an area with missing files is always due.
+ * Saved areas to update, by the policy. One with files missing is always due, and so is one
+ * still holding towers of its own once the device keeps them all: the update drops those.
+ * Where areas do hold their own, "daily" takes every new build of the daily files, "weekly"
+ * one a week old or more, and new masts count once their newest download is a week newer.
  */
 export async function areasDue(policy: UpdatePolicy, env: OfflineEnv = defaultEnv()): Promise<SavedArea[]> {
   const areas = listAreas(env);
   if (policy === 'manual' || !areas.length) return [];
   const minAge = policy === 'daily' ? 1 : 6.5 * DAY_MS;
-  const daily = await fetchDailyManifest({ ...env.daily, fetchImpl: env.fetchImpl, force: true }).catch(() => null);
-  const masts = await fetchMastManifest({ ...env.masts, fetchImpl: env.fetchImpl, force: true });
+  const kept = env.kept();
+  const daily = kept.cells ? null : await fetchDailyManifest({ ...env.daily, fetchImpl: env.fetchImpl, force: true }).catch(() => null);
+  const masts = kept.masts ? null : await fetchMastManifest({ ...env.masts, fetchImpl: env.fetchImpl, force: true });
   return areas.filter((a) => {
-    if (a.missing > 0) return true;
+    if (a.missing > 0 || (kept.cells && a.cells) || (kept.masts && a.masts)) return true;
     if (daily && a.cells?.version !== daily.version && age(a.cells?.date, daily.generated) >= minAge) return true;
     if (masts && mastsCover(masts, a.center) && a.masts?.version !== masts.version && age(a.masts?.date, masts.updated ?? masts.downloaded) >= 6.5 * DAY_MS) return true;
     return false;

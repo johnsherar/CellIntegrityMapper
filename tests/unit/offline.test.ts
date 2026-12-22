@@ -5,7 +5,8 @@ import { areasDue, deleteArea, listAreas, OFFLINE_CACHE, planArea, saveArea, upd
 import { idbStore, type Store } from '../../src/lib/offline-store';
 import { resetDailyCache } from '../../src/providers/daily';
 import { resetMastCache } from '../../src/providers/osm';
-import { terrainTilesAround } from '../../src/providers/elevation';
+import { terrainTilesAround, terrainTileUrl } from '../../src/providers/terrain-tiles';
+import { VIEWED_CACHE } from '../../src/lib/viewed-terrain';
 import { destination } from '../../src/lib/geo';
 import { dailyFixture, dailySite } from '../fakes/daily';
 import { FakeCacheStorage, memoryStorage } from '../fakes/caches';
@@ -60,16 +61,20 @@ function fakeSite(store: Store) {
     if (url.includes('elevation-tiles-prod')) return new Response(new Uint8Array(1000));
     return new Response('Not found', { status: 404 });
   }) as typeof fetch;
+  const kept = { cells: false, masts: false };
   const env: OfflineEnv = {
     caches: store,
     storage: memoryStorage(),
     fetchImpl,
     daily: { base: `${SITE}ocid/` },
     masts: { base: `${SITE}osm/` },
+    kept: () => kept,
     now: () => new Date('2026-12-17T18:00:00Z'),
   };
   return {
     env,
+    /** Whether the device keeps every tower and mast, apart from saved areas. */
+    kept,
     calls,
     cached: async () => (await (await store.open(OFFLINE_CACHE)).keys()).map((k) => k.url).sort(),
     newBuild(version: string, generated: string) {
@@ -160,6 +165,51 @@ describe.each(STORES)('saved offline areas, in %s', (_, newStore) => {
     site.newBuild('20261224T120500Z', '2026-12-24T12:05:00Z');
     expect(await areasDue('weekly', site.env)).toHaveLength(1);
     expect(await areasDue('manual', site.env)).toEqual([]);
+  });
+
+  it('holds terrain alone once the device keeps every tower', async () => {
+    const site = fakeSite(newStore());
+    Object.assign(site.kept, { cells: true, masts: true });
+    const plan = await planArea(DENVER, 12, 'Denver', site.env);
+    expect(plan).toMatchObject({ cells: null, masts: null });
+    expect(new Set(plan.files.map((f) => f.kind))).toEqual(new Set(['terrain']));
+    const area = await saveArea(plan, { env: site.env });
+    expect(area).toMatchObject({ cells: null, masts: null, missing: 0 });
+    // Its terrain never changes, so nothing is asked of the site, and it is never due.
+    site.newBuild('20270117T120500Z', '2027-01-17T12:05:00Z');
+    expect(await areasDue('daily', site.env)).toEqual([]);
+    expect(site.calls.filter((u) => u.startsWith(SITE))).toEqual([]);
+  });
+
+  it('drops the towers an area holds once the device keeps them all', async () => {
+    const site = fakeSite(newStore());
+    const area = await saveArea(await planArea(DENVER, 12, 'Denver', site.env), { env: site.env });
+    expect(area.urls.some((u) => u.startsWith(SITE))).toBe(true);
+    // The masts are here, the cells not yet: only the masts go.
+    site.kept.masts = true;
+    expect(await updateDueAreas('weekly', undefined, site.env)).toBe(1);
+    expect(listAreas(site.env)[0]).toMatchObject({ id: area.id, cells: { count: 3 }, masts: null });
+    site.kept.cells = true;
+    site.calls.length = 0;
+    expect(await updateDueAreas('weekly', undefined, site.env)).toBe(1);
+    const [slim] = listAreas(site.env);
+    expect(slim).toMatchObject({ id: area.id, cells: null, masts: null, terrainTiles: area.terrainTiles });
+    expect(slim.bytes).toBe(area.terrainTiles * 1000);
+    expect((await site.cached()).filter((u) => u.startsWith(SITE))).toEqual([]);
+    expect(site.calls).toEqual([]);
+    expect(await areasDue('weekly', site.env)).toEqual([]);
+  });
+
+  it('takes terrain already on the device because the place was viewed', async () => {
+    const store = newStore();
+    const site = fakeSite(store);
+    Object.assign(site.kept, { cells: true, masts: true });
+    const [seen, ...rest] = terrainTilesAround(DENVER, 12_000).map((t) => terrainTileUrl(t.x, t.y));
+    await (await store.open(VIEWED_CACHE)).put(seen, new Response(new Uint8Array(700)));
+    const area = await saveArea(await planArea(DENVER, 12, 'Denver', site.env), { env: site.env });
+    expect(site.calls.sort()).toEqual(rest.sort());
+    expect(area).toMatchObject({ missing: 0, bytes: 700 + 1000 * rest.length });
+    expect(await site.cached()).toContain(seen);
   });
 
   it('needs a connection to plan, and keeps nothing from a save that was stopped', async () => {

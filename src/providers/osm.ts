@@ -4,12 +4,15 @@
  * offers to snap an estimated tower onto it.
  *
  * Inside the area this site's weekly mast job covers (the US), the masts come from its
- * own tiles under `osm/` (scripts/download-masts.mjs), with no API request. Elsewhere, or
- * when the site has no tiles, the app asks the Overpass API.
+ * own files under `osm/` (scripts/download-masts.mjs), with no API request: from the copy
+ * on this device once the app has kept it (src/lib/nationwide.ts), else tile by tile from
+ * the site. Elsewhere, or when the site has none, the app asks the Overpass API.
  */
 import type { LatLon, Structure } from '../types';
 import { distanceM } from '../lib/geo';
 import { dataFetch } from '../lib/data-fetch';
+import type { Store } from '../lib/offline-store';
+import { keptSet, type KeptSet, type PackList } from '../lib/packs';
 import { dataSiteBase } from '../lib/platform';
 
 const ENDPOINTS = [
@@ -76,18 +79,24 @@ export interface MastManifest {
   masts: number;
   /** Masts per tile, keyed "row/col" with row = floor(lat / tileDeg), col = floor(lon / tileDeg). */
   tiles: Record<string, number>;
+  /** The same masts in a hundred or so files, to keep them all (sites built before December 2026 have none). */
+  packs?: PackList;
 }
 
 export interface MastSourceOptions {
   /** URL of the folder holding manifest.json; defaults to `osm/` beside the page (the website, in the apps). */
   base?: string;
   fetchImpl?: typeof fetch;
+  /** Where the masts kept on this device are; null for none. */
+  store?: Store | null;
 }
 
 const MANIFEST_TTL_MS = 30 * 60 * 1000;
 /** Overpass searches are kept to this radius, to go easy on the public servers. */
 const OVERPASS_MAX_M = 25_000;
 const baseUrl = (o: MastSourceOptions) => o.base ?? new URL('osm/', dataSiteBase()).href;
+/** URL of the folder with the weekly masts. */
+export const mastBase = baseUrl;
 // By default, saved offline areas answer when the network cannot (src/lib/data-fetch.ts).
 const doFetch = (o: MastSourceOptions): typeof fetch => o.fetchImpl ?? dataFetch;
 
@@ -102,32 +111,32 @@ export function resetMastCache(): void {
 /** URL of the weekly masts' manifest. */
 export const mastManifestUrl = (opts: MastSourceOptions = {}) => `${baseUrl(opts)}manifest.json`;
 
-/** The weekly masts' manifest, or null when this site has none; kept for half an hour unless `force`. */
+/** Asks the site for the weekly masts' manifest: null when it has none; rejects when it does not answer. */
+export async function siteMastManifest(opts: MastSourceOptions = {}): Promise<MastManifest | null> {
+  const res = await doFetch(opts)(mastManifestUrl(opts), { cache: 'no-cache' });
+  if (res.status >= 500 || res.status === 429) throw new Error(`Could not load the OpenStreetMap masts (HTTP ${res.status}).`);
+  if (!res.ok) return null;
+  const m = (await res.json().catch(() => null)) as MastManifest | null; // a missing file can come back as the site's HTML page
+  return m?.format === 1 && m.tiles && Array.isArray(m.boxes) && m.tileDeg > 0 && m.version ? m : null;
+}
+
+/** The weekly masts' manifest, or null when this site has none (or no answer); kept for half an hour unless `force`. */
 export function fetchMastManifest(opts: MastSourceOptions & { force?: boolean } = {}): Promise<MastManifest | null> {
   const base = baseUrl(opts);
   if (!opts.force && manifestCache?.base === base && Date.now() - manifestCache.at < MANIFEST_TTL_MS) return manifestCache.promise;
   let unreachable = false;
-  const promise = (async () => {
-    let res: Response;
-    try {
-      res = await doFetch(opts)(mastManifestUrl(opts), { cache: 'no-cache' });
-    } catch {
-      unreachable = true;
-      return null;
-    }
-    if (!res.ok) return null;
-    try {
-      const m = (await res.json()) as MastManifest;
-      return m?.format === 1 && m.tiles && Array.isArray(m.boxes) && m.tileDeg > 0 && m.version ? m : null;
-    } catch {
-      return null; // a missing file can come back as the site's HTML page
-    }
-  })();
+  const promise = siteMastManifest(opts).catch(() => {
+    unreachable = true;
+    return null;
+  });
   manifestCache = { base, at: Date.now(), promise };
   // Offline: ask again next time rather than settle for Overpass.
   promise.then(() => unreachable && manifestCache?.promise === promise && (manifestCache = null));
   return promise;
 }
+
+/** The masts kept on this device, or null when they are not. */
+export const keptMasts = (opts: MastSourceOptions = {}): Promise<KeptSet<MastManifest> | null> => keptSet<MastManifest>(baseUrl(opts), opts.store);
 
 export const mastsCover = (m: MastManifest, c: LatLon) => m.boxes.some(([s, w, n, e]) => c.lat >= s && c.lat <= n && c.lon >= w && c.lon <= e);
 
@@ -148,14 +157,18 @@ export function mastTilesAround(m: MastManifest, c: LatLon, radiusM: number): st
 export const mastTileUrl = (m: MastManifest, key: string, opts: MastSourceOptions = {}) =>
   `${baseUrl(opts)}t/${key}.json?v=${encodeURIComponent(m.version)}`;
 
-async function loadMastTile(m: MastManifest, key: string, opts: MastSourceOptions, signal?: AbortSignal): Promise<Structure[]> {
+async function loadMastTile(m: MastManifest, key: string, kept: KeptSet<MastManifest> | null, opts: MastSourceOptions, signal?: AbortSignal): Promise<Structure[]> {
   const url = mastTileUrl(m, key, opts);
   const hit = tileCache.get(url);
   if (hit) return hit;
-  const res = await doFetch(opts)(url, { signal });
-  if (res.status === 404) return [];
-  if (!res.ok) throw new Error(`Could not load the OpenStreetMap masts (HTTP ${res.status}).`);
-  const masts = parseOverpass(await res.json());
+  // On this device a tile is just its elements; the site's files wrap them as Overpass does.
+  let masts = await kept?.tile(key).then((lines) => parseOverpass({ elements: JSON.parse(lines) }), () => undefined);
+  if (!masts) {
+    const res = await doFetch(opts)(url, { signal });
+    if (res.status === 404) return [];
+    if (!res.ok) throw new Error(`Could not load the OpenStreetMap masts (HTTP ${res.status}).`);
+    masts = parseOverpass(await res.json());
+  }
   if (tileCache.size > 200) tileCache.clear();
   tileCache.set(url, masts);
   return masts;
@@ -179,11 +192,12 @@ async function loadFromOverpass(c: LatLon, radiusM: number, signal?: AbortSignal
   throw lastErr instanceof Error ? lastErr : new Error('Overpass unavailable');
 }
 
-/** Masts within `radiusM` of `c`: from this site's weekly tiles where they cover it, else from Overpass. */
+/** Masts within `radiusM` of `c`: this device's or this site's weekly ones where they cover it, else from Overpass. */
 export async function loadStructures(c: LatLon, radiusM: number, signal?: AbortSignal, opts: MastSourceOptions = {}): Promise<Structure[]> {
-  const m = await fetchMastManifest(opts);
+  const kept = await keptMasts(opts);
+  const m = kept?.manifest ?? (await fetchMastManifest(opts));
   if (m && mastsCover(m, c)) {
-    const lists = await Promise.all(mastTilesAround(m, c, radiusM).map((k) => loadMastTile(m, k, opts, signal)));
+    const lists = await Promise.all(mastTilesAround(m, c, radiusM).map((k) => loadMastTile(m, k, kept, opts, signal)));
     return lists.flat().filter((s) => distanceM(c, s) <= radiusM);
   }
   return loadFromOverpass(c, radiusM, signal, opts);

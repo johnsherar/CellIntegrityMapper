@@ -121,6 +121,8 @@ export interface Filters {
 
 export interface Settings {
   source: SourceId;
+  /** True once the user has chosen the source; until then real towers replace the demo's as soon as there are any. */
+  sourcePicked: boolean;
   /** Search radius for the OpenCelliD API and demo data, km. */
   radiusKm: number;
   /** Search radius for the daily files, km. */
@@ -149,7 +151,7 @@ export interface Settings {
   alignToleranceDeg: number;
   /** Order of the tower list. */
   towerSort: TowerSort;
-  /** When saved offline areas fetch newer daily and mast files. */
+  /** When the towers and masts kept on this device are brought up to date; "manual" downloads nothing by itself. */
   offlineUpdates: OfflineUpdates;
 }
 

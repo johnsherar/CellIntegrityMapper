@@ -6,6 +6,7 @@ import {
   setTerrainFetch,
   TERRAIN_ZOOM,
   terrainProfile,
+  terrainProfiles,
   terrainTilesAround,
   terrariumElevations,
   worldPixel,
@@ -136,6 +137,23 @@ describe('terrain tiles', () => {
     expect(prof[0].distM).toBe(0);
     expect(prof.at(-1)!.distM).toBeCloseTo(6000, -1);
     expect(prof.at(-1)!.elevM - prof[0].elevM).toBeCloseTo(60, 0);
+  });
+
+  it('profiles the paths it can when some terrain is missing, as at the edge of what a phone holds', async () => {
+    const east = destination(DENVER, 90, 40_000);
+    const near = destination(DENVER, 270, 1000);
+    // Nothing past 20 km east of Denver.
+    const edge = worldPixel(destination(DENVER, 90, 20_000)).x / 256;
+    let missing = true;
+    serveTerrain(() => 1600, { fail: (url) => (missing && Number(url.match(TERRARIUM_URL)![2]) > edge ? 'throw' : null) });
+    const [a, b] = await terrainProfiles(DENVER, [near, east]);
+    expect(a!.every((s) => s.elevM === 1600)).toBe(true);
+    expect(b).toBeNull();
+    // Alone, a path that cannot be profiled is an error; and it is tried again next time.
+    await expect(terrainProfiles(DENVER, [east])).rejects.toThrow('Could not reach the terrain tiles.');
+    await expect(terrainProfile(DENVER, east)).rejects.toThrow('Could not reach the terrain tiles.');
+    missing = false;
+    expect(await terrainProfile(DENVER, east)).toHaveLength(100);
   });
 
   it('lists the tiles around an area, for saving it', () => {

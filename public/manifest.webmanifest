@@ -2,7 +2,7 @@
   "id": "./",
   "name": "Cell Integrity Mapper",
   "short_name": "Cell Mapper",
-  "description": "Cell towers, coverage and antenna aiming, with saved areas for use without signal",
+  "description": "Cell towers, coverage and antenna aiming, with every US tower on the device for use without signal",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

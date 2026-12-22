@@ -2,9 +2,12 @@
 // cell files, so the app loads the masts around a search from its own site instead of
 // asking the Overpass API:
 //
-//   <out>/manifest.json         the boxes covered, when they were downloaded, masts per tile
-//   <out>/t/<row>/<col>.json    the masts of one square, as Overpass-style elements
-//   <out>/README.txt            credit and licence
+//   <out>/manifest.json              the boxes covered, when they were downloaded, masts per
+//                                    tile, packs
+//   <out>/t/<row>/<col>.json         the masts of one square, as Overpass-style elements
+//   <out>/p/<row>/<col>.<hash>.gz    the same masts, 20 × 20 squares to a file, for keeping
+//                                    all of them on a phone (scripts/packs.mjs)
+//   <out>/README.txt                 credit and licence
 //
 // Usage: node scripts/build-mast-tiles.mjs <masts.json> <output dir>
 //
@@ -14,6 +17,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { encodeMasts, writePacks } from './packs.mjs';
 
 export const TILE_DEG = 0.25;
 export const FORMAT = 1;
@@ -49,15 +53,18 @@ export function buildMastTiles({ input, outDir, now = new Date(), log = () => {}
 
   rmSync(outDir, { recursive: true, force: true });
   const counts = {};
+  const packed = new Map();
   let masts = 0;
   for (const [key, list] of [...tiles].sort(([a], [b]) => (a < b ? -1 : 1))) {
     const [row, col] = key.split('/');
     mkdirSync(join(outDir, 't', row), { recursive: true });
     list.sort((a, b) => a.lat - b.lat || a.lon - b.lon);
     writeFileSync(join(outDir, 't', row, `${col}.json`), JSON.stringify({ elements: list }));
+    packed.set(key, encodeMasts(list));
     counts[key] = list.length;
     masts += list.length;
   }
+  const packs = writePacks(outDir, packed);
 
   const manifest = {
     format: FORMAT,
@@ -70,6 +77,7 @@ export function buildMastTiles({ input, outDir, now = new Date(), log = () => {}
     boxes: boxes.map((b) => b.box),
     masts,
     attribution: ATTRIBUTION,
+    packs,
     tiles: counts,
   };
   writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(manifest));
@@ -83,10 +91,15 @@ export function buildMastTiles({ input, outDir, now = new Date(), log = () => {}
       `Licence text: ${ATTRIBUTION.license}`,
       `Changes: ${ATTRIBUTION.changes}`,
       `Downloaded from the Overpass API between ${times[0]} and ${times.at(-1)}.`,
+      `t/<row>/<col>.json holds the masts of one square, with row = floor(lat / ${TILE_DEG}) and col = floor(lon / ${TILE_DEG});`,
+      `p/<row>/<col>.<hash>.gz those of ${packs.side} × ${packs.side} squares, to 5 decimal places.`,
       '',
     ].join('\n'),
   );
-  log(`${masts.toLocaleString('en-US')} masts in ${tiles.size.toLocaleString('en-US')} tiles`);
+  log(
+    `${masts.toLocaleString('en-US')} masts in ${tiles.size.toLocaleString('en-US')} tiles; ` +
+      `${Object.keys(packs.files).length} packs, ${(packs.bytes / 1e6).toFixed(1)} MB`,
+  );
   return manifest;
 }
 

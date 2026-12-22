@@ -1,8 +1,10 @@
 /**
  * Daily files: this site's GitHub workflow downloads OpenCelliD's country exports once a
  * day and cuts them into 0.25° map tiles (scripts/build-ocid-tiles.mjs), published with
- * the app under `ocid/`. A search fetches the tiles around it from the same site, so it
- * needs no API key and has no request limits. Data © OpenCelliD, CC BY-SA 4.0.
+ * the app under `ocid/`. Once the app has kept them all on this device
+ * (src/lib/nationwide.ts), a search reads the tiles around it from there and needs no
+ * connection; until then it fetches them from the site, with no API key and no request
+ * limits. Data © OpenCelliD, CC BY-SA 4.0.
  *
  * When `accept` is given, a search can widen: it tries each radius in turn and stops at
  * the first whose towers `accept` approves (e.g. some pass the filters).
@@ -11,6 +13,8 @@ import type { LatLon, LoadResult, Tech, Tower } from '../types';
 import { distanceM } from '../lib/geo';
 import { groupMeasuredCells, type MeasuredCell } from '../lib/towers';
 import { dataFetch } from '../lib/data-fetch';
+import type { Store } from '../lib/offline-store';
+import { gunzipText, keptSet, type KeptSet, type PackList } from '../lib/packs';
 import { dataSiteBase } from '../lib/platform';
 
 export interface DailyManifest {
@@ -28,9 +32,11 @@ export interface DailyManifest {
   files: { name: string; rows: number; kept: number; downloaded?: string }[];
   /** Cells per tile, keyed "row/col" with row = floor(lat / tileDeg), col = floor(lon / tileDeg). */
   tiles: Record<string, number>;
+  /** The same cells in a few dozen files, to keep them all (sites built before December 2026 have none). */
+  packs?: PackList;
 }
 
-/** What the app knows about the daily files on this site. */
+/** What the app knows about the daily files, on this device or on the site. */
 export interface DailyStatus {
   state: 'checking' | 'ready' | 'missing' | 'error';
   manifest?: DailyManifest;
@@ -74,9 +80,13 @@ export interface DailySourceOptions {
   /** URL of the folder holding manifest.json; defaults to `ocid/` beside the page (the website, in the apps). */
   base?: string;
   fetchImpl?: typeof fetch;
+  /** Where the files kept on this device are; null for none. */
+  store?: Store | null;
 }
 
 const baseUrl = (o: DailySourceOptions) => o.base ?? new URL('ocid/', dataSiteBase()).href;
+/** URL of the folder with the daily files. */
+export const dailyBase = baseUrl;
 // By default, saved offline areas answer when the network cannot (src/lib/data-fetch.ts).
 const doFetch = (o: DailySourceOptions): typeof fetch => o.fetchImpl ?? dataFetch;
 
@@ -121,6 +131,12 @@ export function fetchDailyManifest(opts: DailySourceOptions & { force?: boolean 
   });
   return promise;
 }
+
+/** The daily files kept on this device, or null when they are not. */
+export const keptCells = (opts: DailySourceOptions = {}): Promise<KeptSet<DailyManifest> | null> => keptSet<DailyManifest>(baseUrl(opts), opts.store);
+
+/** The manifest a search uses: the one on this device, else the site's. Throws DailyDataError. */
+export const dailyManifest = async (opts: DailySourceOptions = {}): Promise<DailyManifest> => (await keptCells(opts))?.manifest ?? fetchDailyManifest(opts);
 
 /** Forgets the cached manifest and tiles (tests, and "Reload here" after a long session). */
 export function resetDailyCache(): void {
@@ -216,11 +232,48 @@ export function parseTileCsv(text: string): MeasuredCell[] {
   return out;
 }
 
-const isGzip = (b: Uint8Array) => b.length > 2 && b[0] === 0x1f && b[1] === 0x8b;
-
-async function gunzipText(bytes: Uint8Array): Promise<string> {
-  const stream = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream('gzip'));
-  return new Response(stream).text();
+/** Reads one tile as the packs hold it: the same cells, a line per column (scripts/packs.mjs, encodeCells). */
+export function parsePackedCells(lines: string, row: number, col: number, tileDeg: number): MeasuredCell[] {
+  const c = lines.split('\n').map((l) => l.split(','));
+  const count = c[0]?.length ?? 0;
+  if (c.length !== 11 || c.some((v) => v.length !== count)) throw new DailyDataError('The towers on this device are damaged.', 'invalid');
+  const west = Math.round(col * tileDeg * 1e5);
+  const south = Math.round(row * tileDeg * 1e5);
+  const out: MeasuredCell[] = [];
+  let radio = '';
+  let mcc = 0;
+  let mnc = 0;
+  // Each of these adds up the differences from row to row.
+  let area = 0;
+  let cid = 0;
+  let lon = west;
+  let lat = south;
+  for (let i = 0; i < count; i++) {
+    radio = c[0][i] || radio;
+    if (c[1][i]) mcc = Number(c[1][i]);
+    if (c[2][i]) mnc = Number(c[2][i]);
+    area += Number(c[3][i]);
+    cid += Number(c[4][i]);
+    lon += Number(c[6][i]);
+    lat += Number(c[7][i]);
+    const tech = TECH[radio];
+    if (!tech) continue;
+    const day = Number(c[10][i]);
+    out.push({
+      tech,
+      lat: lat / 1e5,
+      lon: lon / 1e5,
+      mcc,
+      mnc,
+      area: area || undefined,
+      cid,
+      pci: Number(c[5][i]) || undefined,
+      rangeM: Number(c[8][i]) || undefined,
+      samples: Number(c[9][i]) || undefined,
+      updated: day ? String(day * 86_400) : undefined,
+    });
+  }
+  return out;
 }
 
 /** Parsed tiles, most recently used last. */
@@ -237,7 +290,8 @@ function remember(key: string, cells: MeasuredCell[]): void {
   }
 }
 
-async function fetchTile(m: DailyManifest, t: DailyTile, opts: DailySourceOptions, signal?: AbortSignal): Promise<MeasuredCell[]> {
+/** One tile's cells: from memory, from this device, or from the site. */
+async function loadTile(m: DailyManifest, t: DailyTile, kept: KeptSet<DailyManifest> | null, opts: DailySourceOptions, signal?: AbortSignal): Promise<MeasuredCell[]> {
   const base = baseUrl(opts);
   const cacheKey = `${base}${m.version}:${t.key}`;
   const hit = tileCache.get(cacheKey);
@@ -245,6 +299,15 @@ async function fetchTile(m: DailyManifest, t: DailyTile, opts: DailySourceOption
     tileCache.delete(cacheKey);
     tileCache.set(cacheKey, hit);
     return hit;
+  }
+  if (kept) {
+    try {
+      const cells = parsePackedCells(await kept.tile(t.key), t.row, t.col, m.tileDeg);
+      remember(cacheKey, cells);
+      return cells;
+    } catch {
+      // Not downloaded yet, or lost since: the site has the tile.
+    }
   }
   let res: Response;
   try {
@@ -255,18 +318,16 @@ async function fetchTile(m: DailyManifest, t: DailyTile, opts: DailySourceOption
   }
   if (res.status === 404) return []; // a newer build dropped it: nothing there now
   if (!res.ok) throw new DailyDataError(`Could not download the daily files (HTTP ${res.status}).`, 'network');
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  // Served as raw gzip; a server that already unpacked it sends plain text.
-  const text = isGzip(bytes) ? await gunzipText(bytes) : new TextDecoder().decode(bytes);
-  const cells = parseTileCsv(text);
+  const cells = parseTileCsv(await gunzipText(new Uint8Array(await res.arrayBuffer())));
   remember(cacheKey, cells);
   return cells;
 }
 
-/** Cells of `tiles`, fetched `CONCURRENCY` at a time; `onTile` reports each one done. */
-async function fetchTiles(
+/** Cells of `tiles`, loaded `CONCURRENCY` at a time; `onTile` reports each one done. */
+async function loadTiles(
   m: DailyManifest,
   tiles: DailyTile[],
+  kept: KeptSet<DailyManifest> | null,
   opts: DailySourceOptions,
   signal: AbortSignal | undefined,
   onTile: () => void,
@@ -276,7 +337,7 @@ async function fetchTiles(
   const worker = async () => {
     while (next < tiles.length) {
       const i = next++;
-      out[i] = await fetchTile(m, tiles[i], opts, signal);
+      out[i] = await loadTile(m, tiles[i], kept, opts, signal);
       onTile();
     }
   };
@@ -287,7 +348,7 @@ async function fetchTiles(
 // ---- loading ----------------------------------------------------------------------------
 
 export interface DailyProgress {
-  /** Tiles still to download for the radius being searched. */
+  /** Tiles still to load for the radius being searched. */
   tiles: number;
   of: number;
   radiusM: number;
@@ -298,7 +359,7 @@ export interface DailyOptions extends DailySourceOptions {
   radiiM: number[];
   accept?: (towers: Tower[]) => boolean;
   signal?: AbortSignal;
-  /** Called while tiles download (not for tiles already in memory). */
+  /** Called while tiles load (not for tiles already in memory). */
   onProgress?: (p: DailyProgress) => void;
 }
 
@@ -322,7 +383,8 @@ const fmtDate = (iso: string) => {
 };
 
 export async function loadDaily(center: LatLon, opts: DailyOptions): Promise<DailyResult> {
-  const manifest = await fetchDailyManifest(opts);
+  const kept = await keptCells(opts);
+  const manifest = kept?.manifest ?? (await fetchDailyManifest(opts));
   const radii = opts.radiiM.length ? opts.radiiM : [12_000];
   const notes: string[] = [];
   let towers: Tower[] = [];
@@ -355,7 +417,7 @@ export async function loadDaily(center: LatLon, opts: DailyOptions): Promise<Dai
     const pending = take.filter((t) => !tileCache.has(`${baseUrl(opts)}${manifest.version}:${t.key}`)).length;
     let done = 0;
     if (pending) opts.onProgress?.({ tiles: 0, of: pending, radiusM: r });
-    const cells = await fetchTiles(manifest, take, opts, opts.signal, () => {
+    const cells = await loadTiles(manifest, take, kept, opts, opts.signal, () => {
       if (pending && done < pending) opts.onProgress?.({ tiles: ++done, of: pending, radiusM: r });
     });
     if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');

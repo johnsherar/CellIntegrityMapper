@@ -4,27 +4,27 @@
  * the USGS's 10 m 3DEP model (SRTM and others elsewhere). It is a bare-earth model: hills
  * and ridges are in it, buildings and trees are not. Seas count as sea level, as radio
  * waves see the surface rather than the seabed. The tiles need no key and have no
- * request quota, and they never change, so they are cached.
+ * request quota, and they never change, so those used stay on the device
+ * (src/lib/viewed-terrain.ts).
  */
 import type { LatLon } from '../types';
 import { distanceM, interpolate } from '../lib/geo';
 import { decodePng, type Png } from '../lib/png';
-import { dataFetch } from '../lib/data-fetch';
-import { TERRAIN_ZOOM, terrainTileUrl } from './terrain-tiles';
+import { viewedTerrainFetch } from '../lib/viewed-terrain';
+import { TERRAIN_TILE_SIZE as SIZE, TERRAIN_ZOOM, terrainTileUrl, worldPixel } from './terrain-tiles';
 
-export { TERRAIN_TILES, TERRAIN_ZOOM, terrainTileUrl } from './terrain-tiles';
-const SIZE = 256;
+export { TERRAIN_TILES, TERRAIN_ZOOM, terrainTilesAround, terrainTileUrl, worldPixel } from './terrain-tiles';
 const CONCURRENCY = 6;
 /** Decoded tiles kept in memory (256 KB each). */
 const MAX_TILES = 64;
 
 type TileFetch = (url: string) => Promise<Response>;
-// Saved offline areas answer first (src/lib/data-fetch.ts).
-let fetchTile: TileFetch = (url) => dataFetch(url);
+// Tiles already on the device answer first.
+let fetchTile: TileFetch = (url) => viewedTerrainFetch(url);
 
 /** Replaces how tiles are fetched (tests fake it); null restores the default. */
 export function setTerrainFetch(f: TileFetch | null): void {
-  fetchTile = f ?? ((url) => dataFetch(url));
+  fetchTile = f ?? ((url) => viewedTerrainFetch(url));
 }
 
 // Tiles loaded or loading, by "x/y", least recently used first.
@@ -40,27 +40,6 @@ export function terrariumElevations(png: Png): Float32Array {
   const out = new Float32Array(n);
   const d = png.data;
   for (let i = 0, j = 0; i < n; i++, j += png.channels) out[i] = d[j] * 256 + d[j + 1] + d[j + 2] / 256 - 32768;
-  return out;
-}
-
-/** Position on the zoom-`z` world map in pixels (Web Mercator, 256-pixel tiles). */
-export function worldPixel(p: LatLon, z = TERRAIN_ZOOM): { x: number; y: number } {
-  const n = SIZE * 2 ** z;
-  const s = Math.sin((Math.max(-85.05, Math.min(85.05, p.lat)) * Math.PI) / 180);
-  return { x: ((p.lon + 180) / 360) * n, y: (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n };
-}
-
-/** The tiles (x, y at TERRAIN_ZOOM) covering a box around `center`, for saving an area. */
-export function terrainTilesAround(center: LatLon, radiusM: number): { x: number; y: number }[] {
-  const dLat = radiusM / 111_320;
-  const dLon = radiusM / (111_320 * Math.max(0.01, Math.cos((center.lat * Math.PI) / 180)));
-  const nw = worldPixel({ lat: center.lat + dLat, lon: center.lon - dLon });
-  const se = worldPixel({ lat: center.lat - dLat, lon: center.lon + dLon });
-  const out: { x: number; y: number }[] = [];
-  const max = 2 ** TERRAIN_ZOOM - 1;
-  for (let y = Math.max(0, Math.floor(nw.y / SIZE)); y <= Math.min(max, Math.floor(se.y / SIZE)); y++) {
-    for (let x = Math.floor(nw.x / SIZE); x <= Math.floor(se.x / SIZE); x++) out.push({ x: ((x % (max + 1)) + max + 1) % (max + 1), y });
-  }
   return out;
 }
 
@@ -99,17 +78,24 @@ function abortable<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
-async function loadTiles(keys: string[], signal?: AbortSignal): Promise<Map<string, Float32Array>> {
-  const out = new Map<string, Float32Array>();
+/** The tiles that could be loaded, and why the first of the others could not. */
+async function loadTiles(keys: string[], signal?: AbortSignal): Promise<{ loaded: Map<string, Float32Array>; error: Error | null }> {
+  const loaded = new Map<string, Float32Array>();
+  let error: Error | null = null;
   let next = 0;
   const worker = async () => {
     while (next < keys.length) {
       const k = keys[next++];
-      out.set(k, await abortable(loadTile(k), signal));
+      try {
+        loaded.set(k, await abortable(loadTile(k), signal));
+      } catch (e) {
+        if (signal?.aborted) throw e;
+        error ??= e as Error;
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, keys.length) }, worker));
-  return out;
+  return { loaded, error };
 }
 
 const CORNERS = [
@@ -119,8 +105,15 @@ const CORNERS = [
   [1, 1],
 ] as const;
 
-/** Elevations (m) for any number of points, interpolated between the four nearest pixels. */
+/** Elevations (m) for any number of points; rejects if any of them could not be loaded. */
 export async function elevations(points: LatLon[], signal?: AbortSignal): Promise<number[]> {
+  const { elev, error } = await sample(points, signal);
+  if (error) throw error;
+  return elev;
+}
+
+/** Elevations interpolated between the four nearest pixels, or NaN where a tile could not be loaded. */
+async function sample(points: LatLon[], signal?: AbortSignal): Promise<{ elev: number[]; error: Error | null }> {
   const world = SIZE * 2 ** TERRAIN_ZOOM;
   // Pixel centres sit at +0.5; each point blends the four around it, which can lie in
   // up to four tiles.
@@ -139,16 +132,18 @@ export async function elevations(points: LatLon[], signal?: AbortSignal): Promis
   };
   const keys = new Set<string>();
   for (const s of spots) for (const [dx, dy] of CORNERS) keys.add(pixel(s.x0 + dx, s.y0 + dy).key);
-  const loaded = await loadTiles([...keys], signal);
+  const { loaded, error } = await loadTiles([...keys], signal);
   const at = (px: number, py: number) => {
     const { key, i } = pixel(px, py);
-    return Math.max(0, loaded.get(key)![i]);
+    const tile = loaded.get(key);
+    return tile ? Math.max(0, tile[i]) : NaN;
   };
-  return spots.map(({ x0, y0, tx, ty }) => {
+  const elev = spots.map(({ x0, y0, tx, ty }) => {
     const top = at(x0, y0) * (1 - tx) + at(x0 + 1, y0) * tx;
     const bottom = at(x0, y0 + 1) * (1 - tx) + at(x0 + 1, y0 + 1) * tx;
     return top * (1 - ty) + bottom * ty;
   });
+  return { elev, error };
 }
 
 export interface ProfileSample extends LatLon {
@@ -167,27 +162,31 @@ function samplePoints(a: LatLon, b: LatLon, n: number): LatLon[] {
 
 /** Terrain profile along the great circle from `a` to `b`, `n` samples including both ends. */
 export async function terrainProfile(a: LatLon, b: LatLon, n = profileSampleCount(distanceM(a, b)), signal?: AbortSignal): Promise<ProfileSample[]> {
-  return (await terrainProfiles(a, [b], signal, n))[0];
+  return (await terrainProfiles(a, [b], signal, n))[0]!; // a single path that fails rejects
 }
 
 /**
  * Profiles from `a` to each of `targets`, sharing the tiles they cross. `n` fixes the
- * sample count; by default it follows each path's length.
+ * sample count; by default it follows each path's length. A path is null when some of its
+ * terrain could not be loaded, as happens with no signal at the edge of what this device
+ * holds; when none could be, it rejects.
  */
-export async function terrainProfiles(a: LatLon, targets: LatLon[], signal?: AbortSignal, n?: number): Promise<ProfileSample[][]> {
+export async function terrainProfiles(a: LatLon, targets: LatLon[], signal?: AbortSignal, n?: number): Promise<(ProfileSample[] | null)[]> {
   const paths = targets.map((b) => {
     const total = distanceM(a, b);
     const count = n ?? profileSampleCount(total);
     return { total, count, pts: samplePoints(a, b, count) };
   });
-  const elev = await elevations(
+  const { elev, error } = await sample(
     paths.flatMap((p) => p.pts),
     signal,
   );
   let offset = 0;
-  return paths.map(({ total, count, pts }) => {
+  const profiles = paths.map(({ total, count, pts }) => {
     const out = pts.map((p, i) => ({ ...p, distM: (total * i) / (count - 1), elevM: elev[offset + i] }));
     offset += count;
-    return out;
+    return out.some((p) => Number.isNaN(p.elevM)) ? null : out;
   });
+  if (error && profiles.every((p) => p === null)) throw error;
+  return profiles;
 }

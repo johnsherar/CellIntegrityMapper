@@ -13,6 +13,7 @@ interface Props {
   bestId: string | null;
   terrainPhase: TerrainPhase;
   terrainChecked: number;
+  terrainMissing: number;
   onSort(s: TowerSort): void;
   onSelect(id: string): void;
 }
@@ -20,7 +21,7 @@ interface Props {
 const GEN_ORDER: Generation[] = ['5G', '4G', '3G', '2G'];
 const MAX_ROWS = 150;
 
-export function TowerList({ ranked, sort, selectedId, bestId, terrainPhase, terrainChecked, onSort, onSelect }: Props) {
+export function TowerList({ ranked, sort, selectedId, bestId, terrainPhase, terrainChecked, terrainMissing, onSort, onSelect }: Props) {
   if (!ranked.length) return <p class="muted small">No towers match the current filters.</p>;
   const rows = sort === 'signal' ? bySignal(ranked) : ranked;
   return (
@@ -43,6 +44,8 @@ export function TowerList({ ranked, sort, selectedId, bestId, terrainPhase, terr
           </>
         ) : terrainPhase === 'unavailable' ? (
           'Terrain data unavailable, so signal estimates ignore hills.'
+        ) : terrainChecked > 0 && terrainMissing > 0 ? (
+          `Estimates include terrain for ${terrainChecked} of the ${terrainChecked + terrainMissing} most promising towers. For the rest it could not be loaded, so theirs ignore hills.`
         ) : terrainChecked > 0 ? (
           `Estimates include terrain for the ${terrainChecked} most promising tower${terrainChecked === 1 ? '' : 's'}.`
         ) : null}

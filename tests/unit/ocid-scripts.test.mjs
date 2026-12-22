@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildTiles, convertRow, columnIndex, TILE_DEG } from '../../scripts/build-ocid-tiles.mjs';
 import { cleanMessage, downloadAll } from '../../scripts/download-ocid.mjs';
-import { dailyTiles, parseTileCsv } from '../../src/providers/daily';
+import { dailyTiles, parsePackedCells, parseTileCsv } from '../../src/providers/daily';
+import { packKeyOf, tileLines } from '../../src/lib/packs';
 
 const dirs = [];
 const tempDir = () => {
@@ -70,6 +71,14 @@ describe('build-ocid-tiles', () => {
     expect(cells[1].pci).toBeUndefined(); // PCI 0 is treated as unknown, as for the API
     // The app finds the tile from the manifest.
     expect(dailyTiles(m, { lat: 39.74, lon: -104.99 }, 5000).map((t) => t.key)).toEqual(['158/-420']);
+
+    // The packs hold the same cells, for keeping them all on a phone.
+    expect(Object.keys(m.packs.files).sort()).toEqual(['7/-21', '8/-22']);
+    const [hash, bytes] = m.packs.files[packKeyOf('158/-420', m.packs.side)];
+    const pack = readFileSync(join(out, 'p', '7', `-21.${hash}.gz`));
+    expect(pack).toHaveLength(bytes);
+    const packed = parsePackedCells(tileLines(gunzipSync(pack).toString(), '158/-420'), 158, -420, m.tileDeg);
+    expect(packed.map((c) => ({ ...c, updated: undefined }))).toEqual(cells.map((c) => ({ ...c, updated: undefined })));
   });
 
   it('replaces the previous output and refuses an empty input folder', async () => {

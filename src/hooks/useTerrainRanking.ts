@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Environment, LatLon, Tower } from '../types';
 import type { ProfilePoint } from '../lib/link';
 import { applyTerrain, bestTarget, terrainCandidates, type CandidateOptions, type RankedTower } from '../lib/ranking';
+import { onReconnect } from '../lib/device';
 import { terrainProfiles } from '../providers/elevation';
 
 export type TerrainPhase = 'checking' | 'done' | 'unavailable';
@@ -13,6 +14,8 @@ export interface TerrainRanking {
   phase: TerrainPhase;
   /** How many of the towers have had their terrain checked. */
   checked: number;
+  /** How many more should have been, but their terrain could not be loaded. */
+  missing: number;
   /** Terrain profiles from the observer, by tower id, for the towers checked so far. */
   profiles: Map<string, ProfilePoint[]>;
 }
@@ -31,7 +34,7 @@ export function useTerrainRanking(
   rxGainDbi: number,
   rxHeightM: number,
 ): TerrainRanking {
-  // Profiles by "observer|tower" position; null marks a failed fetch.
+  // Profiles by "observer|tower" position; null marks terrain that could not be loaded.
   const cache = useRef(new Map<string, ProfilePoint[] | null>());
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -89,6 +92,17 @@ export function useTerrainRanking(
   }, [obsKey]);
   useEffect(() => () => inflight.current?.ac.abort(), []);
 
+  // Back in reach of a signal: try the terrain that could not be loaded again.
+  useEffect(
+    () =>
+      onReconnect(() => {
+        for (const [k, p] of cache.current) if (!p) cache.current.delete(k);
+        setFailedAt(null);
+        setVersion((v) => v + 1);
+      }),
+    [],
+  );
+
   const phase: TerrainPhase = busy ? 'checking' : failedAt === obsKey && profiles.size === 0 ? 'unavailable' : 'done';
-  return { ranked, best, phase, checked: profiles.size, profiles };
+  return { ranked, best, phase, checked: profiles.size, missing: checkedIds.size - profiles.size, profiles };
 }
